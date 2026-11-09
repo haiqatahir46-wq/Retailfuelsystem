@@ -1,0 +1,9 @@
+{
+    // Use the project's .venv (which has FastAPI, asyncpg, redis, ...) for
+    // code completion, error checking, the Run button and new terminals.
+    "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestArgs": ["tests"]
+}

@@ -1,0 +1,13 @@
+# Secrets: the database password and the Redis URL live here.
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Editors (the shared VS Code settings, which pick the .venv, are kept)
+.vscode/*
+!.vscode/settings.json
+.idea/
