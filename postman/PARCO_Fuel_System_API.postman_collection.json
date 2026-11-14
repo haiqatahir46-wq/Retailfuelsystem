@@ -78,6 +78,18 @@
     {
       "key": "lockoutEmail",
       "value": ""
+    },
+    {
+      "key": "stationPassword",
+      "value": ""
+    },
+    {
+      "key": "deviceToken",
+      "value": ""
+    },
+    {
+      "key": "deviceNozzleId",
+      "value": ""
     }
   ],
   "item": [
@@ -1774,7 +1786,437 @@
       ]
     },
     {
-      "name": "12. Log out",
+      "name": "12. Station device",
+      "description": "Each gas station has its own ID and password. The station's device (its microcontroller) signs in with them and may send readings for that station's nozzles only. Uses the station made in folder 3.",
+      "item": [
+        {
+          "name": "Set the station's password - too short",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{newStationId}}/device-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{newStationId}}",
+                "device-password"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"short\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error says: at least 8 characters\", () => pm.expect(pm.response.json().error).to.include(\"at least 8 characters\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set the station's password",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{newStationId}}/device-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{newStationId}}",
+                "device-password"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"stationPassword\", \"Station-\" + Math.random().toString(36).slice(2, 10));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device sign-in - wrong password",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stationId\": \"{{newStationId}}\",\n  \"password\": \"wrong-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error says: Wrong station ID or password.\", () => pm.expect(pm.response.json().error).to.eql(\"Wrong station ID or password.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device sign-in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stationId\": \"{{newStationId}}\",\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"A 64-character token for this station\", () => {",
+                  "  pm.expect(body.token).to.have.lengthOf(64);",
+                  "  pm.expect(body.station.id).to.eql(pm.collectionVariables.get(\"newStationId\"));",
+                  "});",
+                  "pm.collectionVariables.set(\"deviceToken\", body.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device - its nozzles",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/nozzles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "nozzles"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const nozzles = pm.response.json();",
+                  "pm.test(\"The station's nozzles\", () => pm.expect(nozzles).to.not.be.empty);",
+                  "pm.collectionVariables.set(\"deviceNozzleId\", nozzles[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device - send a reading",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{deviceNozzleId}}/live",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{deviceNozzleId}}",
+                "live"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"dispensing\",\n  \"litres\": 12.5,\n  \"flowRate\": 30\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device - another station's nozzle is refused",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{nozzleId}}/live",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{nozzleId}}",
+                "live"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"dispensing\",\n  \"litres\": 1,\n  \"flowRate\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"Error says: Nozzle not found.\", () => pm.expect(pm.response.json().error).to.eql(\"Nozzle not found.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device - can't open the owner's pages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device logout",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "logout"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device - token no longer works",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/nozzles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "nozzles"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "13. Log out",
       "description": "Ending the session; the token stops working at once.",
       "item": [
         {

@@ -264,6 +264,51 @@ class Store:
                               new={k: v for k, v in (("name", name), ("address", location)) if v is not None})
         return await self.station(owner_id, station_id)
 
+    # ---- Station devices ----------------------------------------------------
+
+    async def set_device_password(self, *, owner_id: int | None, station_id: int, password: str) -> bool:
+        """Sets the password a station's device signs in with, hashed by
+        PostgreSQL (pgcrypto bcrypt), never stored as typed. With owner_id,
+        only that owner's station; None (the command-line tool, run by
+        whoever looks after the database) any station. False when there is
+        no such station. The audit log records that it changed, never the
+        password."""
+        async with self._pool.acquire() as con, con.transaction():
+            row = await con.fetchrow(
+                """UPDATE stations SET device_password_hash = crypt($1, gen_salt('bf'))
+                   WHERE id = $2 AND ($3::int IS NULL OR owner_id = $3::int)
+                   RETURNING id, owner_id""",
+                password, station_id, owner_id,
+            )
+            if row is None:
+                return False
+            await self._audit(con, user_id=row["owner_id"], action="UPDATE", table="stations",
+                              record_id=station_id, new={"device_password": "changed"})
+        return True
+
+    async def verify_device_login(self, station_id: int, password: str) -> dict[str, Any] | None:
+        """The station whose id and device password match, or None (also
+        for a station with no password set, so no device can sign in to it
+        until its owner sets one)."""
+        row = await self._pool.fetchrow(
+            """SELECT id, name FROM stations
+               WHERE id = $1
+                 AND CASE WHEN device_password_hash LIKE '$2_$%'
+                          THEN device_password_hash = crypt($2, device_password_hash)
+                          ELSE false END""",
+            station_id, password,
+        )
+        return None if row is None else {"id": str(row["id"]), "name": row["name"]}
+
+    async def station_owner(self, station_id: int) -> dict[str, Any] | None:
+        """The station's name and its owner's email (for the command-line tool)."""
+        row = await self._pool.fetchrow(
+            """SELECT st.name, u.email FROM stations st JOIN users u ON u.user_id = st.owner_id
+               WHERE st.id = $1""",
+            station_id,
+        )
+        return None if row is None else dict(row)
+
     # ---- Sales --------------------------------------------------------------
 
     async def sales(self, station_id: int, period: str) -> list[dict[str, Any]]:
@@ -417,6 +462,15 @@ class Store:
                 "status": r["status"],
             })
         return result
+
+    async def station_has_nozzle(self, station_id: int, nozzle_id: int) -> bool:
+        """Whether the nozzle is on that station's pumps: a station's device
+        may only report its own nozzles."""
+        return await self._pool.fetchval(
+            """SELECT EXISTS (SELECT 1 FROM nozzles n JOIN pumps p ON p.pump_id = n.pump_id
+                              WHERE n.nozzle_id = $1 AND p.station_id = $2)""",
+            nozzle_id, station_id,
+        )
 
     async def owns_nozzle(self, owner_id: int, nozzle_id: int) -> bool:
         return await self._pool.fetchval(

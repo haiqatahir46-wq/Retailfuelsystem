@@ -67,6 +67,20 @@ class FakeRedis:
         value = self.data.get(key)
         return dict(value) if isinstance(value, dict) else {}
 
+    async def sadd(self, key, *members):
+        self.data.setdefault(key, set()).update(members)
+        return len(members)
+
+    async def smembers(self, key):
+        value = self.data.get(key)
+        return set(value) if isinstance(value, set) else set()
+
+    async def srem(self, key, *members):
+        value = self.data.get(key)
+        if isinstance(value, set):
+            value.difference_update(members)
+        return len(members)
+
     async def ping(self):
         return True
 
@@ -107,6 +121,7 @@ class FakeStore:
         self.nozzle = {"id": "1000", "pumpNumber": 1, "nozzleNumber": 1, "fuelName": "Petrol", "litres": 12.0,
                        "flowRate": 0.0, "lastUpdated": "2026-01-01T00:00:00.000000Z", "status": "idle"}
         self.cnics = {"35202-1111111-1"}
+        self.device_passwords = {10: "station-pass-10", 20: "station-pass-20"}
         self.last: dict[str, object] = {}
 
     async def ping(self):
@@ -174,6 +189,20 @@ class FakeStore:
 
     async def owns_nozzle(self, owner_id, nozzle_id):
         return (owner_id, nozzle_id) == (1, 1000)
+
+    async def station_has_nozzle(self, station_id, nozzle_id):
+        return (station_id, nozzle_id) in {(10, 1000), (20, 2000)}
+
+    async def set_device_password(self, *, owner_id, station_id, password):
+        if (owner_id, station_id) not in {(1, 10), (2, 20)}:
+            return False
+        self.device_passwords[station_id] = password
+        return True
+
+    async def verify_device_login(self, station_id, password):
+        if self.device_passwords.get(station_id) != password:
+            return None
+        return {"id": str(station_id), "name": "Main" if station_id == 10 else "Other"}
 
     async def set_nozzle_status(self, nozzle_id, status):
         self.nozzle["status"] = status
@@ -403,6 +432,81 @@ def test_live_reading_is_laid_over_the_stored_nozzle(api):
     assert _error(api.client.put("/nozzles/1000/live", json=bad, headers=AUTH)) == (
         422, '"status" must be dispensing, idle or fault.',
     )
+
+
+# ---- Station devices (each station's own id and password) ---------------------------------------
+
+def _device_login(api, station="10", password="station-pass-10"):
+    return api.client.post("/device/login", json={"stationId": station, "password": password})
+
+
+def _device(api, station="10", password="station-pass-10"):
+    return {"Authorization": f"Bearer {_device_login(api, station, password).json()['token']}"}
+
+
+def test_the_owner_sets_a_station_password(api):
+    put = lambda sid, pw, h=AUTH: api.client.put(f"/stations/{sid}/device-password", json={"password": pw}, headers=h)  # noqa: E731
+    assert _error(put(10, "short")) == (422, "A station password must be at least 8 characters.")
+    assert _error(put(20, "long enough 1")) == (404, "Station not found.")  # another owner's
+    assert _error(put(10, "long enough 1", {})) == (401, "Please sign in.")
+    assert put(10, "new-station-pass").status_code == 204
+    assert api.store.device_passwords[10] == "new-station-pass"
+
+
+def test_a_device_signs_in_with_the_station_id_and_password(api):
+    r = _device_login(api, station=10)  # the id as a number works too
+    assert r.status_code == 200
+    token = r.json()["token"]
+    assert r.json()["station"] == {"id": "10", "name": "Main"}
+    assert len(token) == 64
+    assert api.redis.data[f"device-session:{token}"] == "10"
+    assert api.redis.ttl[f"device-session:{token}"] == 30 * 24 * 60 * 60
+    assert token in api.redis.data["device-sessions:10"]
+    assert _error(_device_login(api, password="wrong")) == (401, "Wrong station ID or password.")
+    assert _error(_device_login(api, station="abc")) == (401, "Wrong station ID or password.")
+    assert _error(api.client.post("/device/login", json={"password": "x"})) == (422, '"stationId" is required.')
+
+
+def test_five_wrong_station_passwords_lock_that_stations_device_sign_in(api):
+    for _ in range(5):
+        assert _error(_device_login(api, password="wrong"))[0] == 401
+    assert _error(_device_login(api)) == (429, "Too many wrong passwords. Try again in 15 minutes.")
+    assert api.redis.ttl["device-login-fail:10"] == 15 * 60
+    assert _device_login(api, station="20", password="station-pass-20").status_code == 200  # other stations unaffected
+
+
+def test_a_device_reports_only_its_own_stations_nozzles(api):
+    device = _device(api)
+    live = {"status": "dispensing", "litres": 12.5, "flowRate": 30}
+    assert api.client.put("/nozzles/1000/live", json=live, headers=device).status_code == 204
+    assert api.redis.data["nozzle-live:1000"]["litres"] == "12.5"
+    assert _error(api.client.put("/nozzles/2000/live", json=live, headers=device)) == (404, "Nozzle not found.")
+    assert [n["id"] for n in api.client.get("/device/nozzles", headers=device).json()] == ["1000"]
+    # Its token opens no owner route, and an owner's token is not a device's.
+    for path in ("/stations", "/me", "/staff", "/stations/10/tanks"):
+        assert _error(api.client.get(path, headers=device))[0] == 401, path
+    assert _error(api.client.get("/device/nozzles", headers=AUTH))[0] == 401
+
+
+def test_changing_the_station_password_signs_its_devices_out(api):
+    device = _device(api)
+    assert api.client.put("/stations/10/device-password", json={"password": "brand-new-pass"},
+                          headers=AUTH).status_code == 204
+    assert _error(api.client.get("/device/nozzles", headers=device)) == (
+        401, "Your session has expired. Please sign in again.",
+    )
+    assert "device-sessions:10" not in api.redis.data
+    assert _device_login(api, password="station-pass-10").status_code == 401
+    assert _device_login(api, password="brand-new-pass").status_code == 200
+
+
+def test_device_logout(api):
+    device = _device(api)
+    token = device["Authorization"].split()[1]
+    assert api.client.post("/device/logout", headers=device).status_code == 204
+    assert f"device-session:{token}" not in api.redis.data
+    assert token not in api.redis.data["device-sessions:10"]
+    assert _error(api.client.get("/device/nozzles", headers=device))[0] == 401
 
 
 # ---- Stations and staff -----------------------------------------------------------------------

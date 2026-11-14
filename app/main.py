@@ -6,10 +6,15 @@ messages match the original Dart backend, so the Flutter app and the
 Postman tests work with either. Two additions: sales rows also carry
 revenue, and GET /stations/<id>/summary gives the gross-profit report.
 
-Every route except /health, /auth/signup and /auth/login needs
-`Authorization: Bearer <token>`. A station, tank or nozzle that isn't the
-signed-in owner's answers 404, exactly as if it didn't exist. Errors are
-{"error": "<message safe to show the user>"}.
+Every route except /health, /auth/signup, /auth/login and /device/login
+needs `Authorization: Bearer <token>`. A station, tank or nozzle that isn't
+the signed-in owner's answers 404, exactly as if it didn't exist. Errors
+are {"error": "<message safe to show the user>"}.
+
+Each gas station has its own id and password for its device (the pump's
+microcontroller): the device signs in with them at /device/login and may
+then report readings for that station's nozzles only. Its token opens no
+owner route.
 """
 from __future__ import annotations
 
@@ -126,16 +131,56 @@ class Session:
     token: str
 
 
-async def signed_in(request: Request) -> Session:
-    """The signed-in owner, from the bearer token's Redis session."""
+def _bearer(request: Request) -> str:
     header = request.headers.get("authorization", "")
     token = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
     if not token:
         raise ApiError(401, "Please sign in.")
+    return token
+
+
+async def signed_in(request: Request) -> Session:
+    """The signed-in owner, from the bearer token's Redis session. A
+    station device's token is not an owner's, so it gets 401 here."""
+    token = _bearer(request)
     owner = await _redis(request).get(keys.session_key(token))
     if not owner or not owner.isdecimal():
         raise ApiError(401, "Your session has expired. Please sign in again.")
     return Session(int(owner), token)
+
+
+@dataclass(frozen=True)
+class DeviceSession:
+    station_id: int
+    token: str
+
+
+async def signed_in_device(request: Request) -> DeviceSession:
+    """The station whose device holds this token (from POST /device/login)."""
+    token = _bearer(request)
+    station = await _redis(request).get(keys.device_session_key(token))
+    if not station or not station.isdecimal():
+        raise ApiError(401, "Your session has expired. Please sign in again.")
+    return DeviceSession(int(station), token)
+
+
+@dataclass(frozen=True)
+class Caller:
+    """An owner (owner_id) or a station's device (station_id)."""
+    owner_id: int | None = None
+    station_id: int | None = None
+
+
+async def owner_or_device(request: Request) -> Caller:
+    token = _bearer(request)
+    redis = _redis(request)
+    owner = await redis.get(keys.session_key(token))
+    if owner and owner.isdecimal():
+        return Caller(owner_id=int(owner))
+    station = await redis.get(keys.device_session_key(token))
+    if station and station.isdecimal():
+        return Caller(station_id=int(station))
+    raise ApiError(401, "Your session has expired. Please sign in again.")
 
 
 async def _start_session(request: Request, owner: dict[str, Any]) -> dict[str, Any]:
@@ -355,12 +400,18 @@ async def nozzles(request: Request, station_id: str, session: Session = Depends(
 
 
 @app.put("/nozzles/{nozzle_id}/live", tags=["Nozzles"], status_code=204)
-async def nozzle_live(request: Request, nozzle_id: str, session: Session = Depends(signed_in)) -> Response:
-    """A pump (or the pump simulator) reporting one nozzle's reading. The
-    reading goes to Redis only; PostgreSQL records just a status change."""
+async def nozzle_live(request: Request, nozzle_id: str, caller: Caller = Depends(owner_or_device)) -> Response:
+    """A station's device (or the owner, or the pump simulator) reporting
+    one nozzle's reading. A device may only report its own station's
+    nozzles. The reading goes to Redis only; PostgreSQL records just a
+    status change."""
     nid = parse_id(nozzle_id)
     store = _store(request)
-    if not await store.owns_nozzle(session.owner_id, nid):
+    if caller.station_id is not None:
+        allowed = await store.station_has_nozzle(caller.station_id, nid)
+    else:
+        allowed = await store.owns_nozzle(caller.owner_id, nid)
+    if not allowed:
         raise ApiError(404, "Nozzle not found.")
     body = await _body(request)
     status = require_string(body, "status", max_length=20)
@@ -378,6 +429,65 @@ async def nozzle_live(request: Request, nozzle_id: str, session: Session = Depen
     })
     await redis.expire(key, keys.LIVE_NOZZLE_SECONDS)
     await store.set_nozzle_status(nid, status)
+    return Response(status_code=204)
+
+
+@app.put("/stations/{station_id}/device-password", tags=["Station devices"], status_code=204)
+async def set_device_password(request: Request, station_id: str, session: Session = Depends(signed_in)) -> Response:
+    """The owner sets (or changes) the password the station's device signs
+    in with. Every device signed in with the old one is signed out."""
+    sid = parse_id(station_id)
+    body = await _body(request)
+    password = require_string(body, "password", max_length=200, trim=False)
+    if len(password) < 8:
+        raise ApiError(422, "A station password must be at least 8 characters.")
+    if not await _store(request).set_device_password(owner_id=session.owner_id, station_id=sid, password=password):
+        raise ApiError(404, "Station not found.")
+    await keys.revoke_device_sessions(_redis(request), sid)
+    return Response(status_code=204)
+
+
+@app.post("/device/login", tags=["Station devices"])
+async def device_login(request: Request) -> JSONResponse:
+    """A station's device (its microcontroller) signs in with the station's
+    id and password. Its token works only for that station's nozzles."""
+    body = await _body(request)
+    if body.get("stationId") is None:
+        raise ApiError(422, '"stationId" is required.')
+    password = require_string(body, "password", max_length=200, trim=False)
+    try:
+        station_id = parse_id(body.get("stationId"))
+    except ApiError:
+        raise ApiError(401, "Wrong station ID or password.") from None
+    redis = _redis(request)
+    failures_key = keys.device_login_failures_key(station_id)
+    if int(await redis.get(failures_key) or 0) >= keys.MAX_LOGIN_FAILURES:
+        raise ApiError(429, f"Too many wrong passwords. Try again in {keys.LOGIN_LOCKOUT_SECONDS // 60} minutes.")
+    station = await _store(request).verify_device_login(station_id, password)
+    if station is None:
+        if await redis.incr(failures_key) == 1:
+            await redis.expire(failures_key, keys.LOGIN_LOCKOUT_SECONDS)
+        raise ApiError(401, "Wrong station ID or password.")
+    await redis.delete(failures_key)
+    token = secrets.token_hex(32)
+    await redis.set(keys.device_session_key(token), station_id, ex=keys.DEVICE_SESSION_SECONDS)
+    await redis.sadd(keys.device_sessions_key(station_id), token)
+    await redis.expire(keys.device_sessions_key(station_id), keys.DEVICE_SESSION_SECONDS)
+    return JSONResponse({"token": token, "station": station})
+
+
+@app.get("/device/nozzles", tags=["Station devices"])
+async def device_nozzles(request: Request, device: DeviceSession = Depends(signed_in_device)) -> JSONResponse:
+    """The signed-in station's nozzles, so the device can match its pump
+    channels to nozzle ids."""
+    return JSONResponse(await _with_live_readings(request, await _store(request).nozzles(device.station_id)))
+
+
+@app.post("/device/logout", tags=["Station devices"], status_code=204)
+async def device_logout(request: Request, device: DeviceSession = Depends(signed_in_device)) -> Response:
+    redis = _redis(request)
+    await redis.delete(keys.device_session_key(device.token))
+    await redis.srem(keys.device_sessions_key(device.station_id), device.token)
     return Response(status_code=204)
 
 

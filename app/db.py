@@ -16,7 +16,7 @@ from .config import Settings
 # migration hasn't been run.
 REQUIRED_COLUMNS: dict[str, list[str]] = {
     "users": ["user_id", "username", "password_hash", "role", "is_active", "full_name", "email"],
-    "stations": ["id", "owner_id", "name", "address", "status", "no_of_nozzles"],
+    "stations": ["id", "owner_id", "name", "address", "status", "no_of_nozzles", "device_password_hash"],
     "fuel_products": ["product_id", "name", "current_price"],
     "price_history": ["price_history_id", "product_id", "price", "effective_from", "effective_to"],
     "tanks": ["tank_id", "station_id", "product_id", "capacity_liters", "current_volume", "low_stock_threshold"],

@@ -1161,11 +1161,123 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                 PASS if pre.status_code in (200, 204) and allow else FAIL,
                 f"Preflight -> {pre.status_code}, allow-origin \"{allow}\" (CORS_ORIGIN in .env; * allows any site).")
 
-        # C17 -- logout
+        # C17-C20 -- each gas station's own id and password, for its device.
+        # A second station of the same owner is the "foreign" one, so a
+        # broken rule can only ever touch the audit's own records.
+        station_pw = f"Station-{secrets.token_hex(6)}"
+        set_short = await http.put(f"/stations/{sid}/device-password", headers=auth, json={"password": "short12"})
+        if other is not None:
+            other_hash = await con.fetchval("SELECT device_password_hash FROM stations WHERE id = $1",
+                                            other["station_id"])
+            set_other = await http.put(f"/stations/{other['station_id']}/device-password", headers=auth,
+                                       json={"password": station_pw})
+            other_same = await con.fetchval("SELECT device_password_hash FROM stations WHERE id = $1",
+                                            other["station_id"]) == other_hash
+        else:
+            set_other, other_same = None, True
+        set_ok = await http.put(f"/stations/{sid}/device-password", headers=auth, json={"password": station_pw})
+        stored_pw = await con.fetchrow(
+            """SELECT device_password_hash AS h, crypt($2, device_password_hash) = device_password_hash AS matches
+               FROM stations WHERE id = $1""", sid, station_pw)
+        logged = await con.fetchval(
+            """SELECT new_value FROM audit_log WHERE user_id = $1 AND table_name = 'stations' AND record_id = $2
+               ORDER BY audit_id DESC LIMIT 1""", owner_id, sid)
+        logged_value = json.loads(logged) if logged else None
+        hash_text = stored_pw["h"] or ""
+        rep.check("C17", "Each gas station has its own password: set only by its owner, stored only as bcrypt",
+                  (set_short.status_code, error_of(set_short)) == (422, "A station password must be at least 8 characters.")
+                  and (set_other is None or (set_other.status_code, error_of(set_other)) == (404, "Station not found."))
+                  and other_same and set_ok.status_code == 204 and hash_text.startswith("$2")
+                  and hash_text != station_pw and stored_pw["matches"]
+                  and logged_value == {"device_password": "changed"},
+                  f"7 characters -> {set_short.status_code}; another owner's station -> "
+                  f"{set_other.status_code if set_other is not None else 'n/a'} (left unchanged: {other_same}); "
+                  f"own station -> {set_ok.status_code}; stored as a bcrypt hash: {hash_text.startswith('$2')}, "
+                  f"matches the password: {stored_pw['matches']}; audit log says {logged_value}, not the password.")
+
+        bad_login = await http.post("/device/login", json={"stationId": str(sid), "password": "wrong-password"})
+        good_login = await http.post("/device/login", json={"stationId": str(sid), "password": station_pw})
+        device_token = good_login.json().get("token", "") if good_login.status_code == 200 else ""
+        device = {"Authorization": f"Bearer {device_token}"}
+        device_ttl = await redis.ttl(f"device-session:{device_token}")
+        listed = bool(await redis.sismember(f"device-sessions:{sid}", device_token))
+        lock_station = station_ids[0]  # the signup station, which has no password
+        lock_codes = [(await http.post("/device/login", json={"stationId": str(lock_station), "password": "wrong"})
+                       ).status_code for _ in range(6)]
+        device_lock_ttl = await redis.ttl(f"device-login-fail:{lock_station}")
+        rep.check("C18", "A station's device signs in with the station's ID and password; 5 wrong ones lock it out",
+                  (bad_login.status_code, error_of(bad_login)) == (401, "Wrong station ID or password.")
+                  and good_login.status_code == 200 and good_login.json()["station"]["id"] == str(sid)
+                  and len(device_token) == 64 and 30 * 86400 - 120 <= device_ttl <= 30 * 86400 and listed
+                  and lock_codes == [401] * 5 + [429] and 0 < device_lock_ttl <= 900,
+                  f"Wrong password -> {bad_login.status_code} \"{error_of(bad_login)}\"; right one -> "
+                  f"{good_login.status_code}, a {len(device_token)}-character token kept in Redis for "
+                  f"{device_ttl} s (30 days); 6 wrong tries on another station -> {lock_codes}, locked for "
+                  f"{device_lock_ttl} s.")
+
+        second = await http.post("/stations", headers=auth, json={
+            "name": "Audit Second", "nozzleCounts": {"Diesel": 1}, "capacities": {"Diesel": 5000}})
+        sid2 = int(second.json()["id"])
+        station_ids.append(sid2)
+        foreign_nozzle = (await http.get(f"/stations/{sid2}/nozzles", headers=auth)).json()[0]["id"]
+        foreign_before = await con.fetchval("SELECT status FROM nozzles WHERE nozzle_id = $1", int(foreign_nozzle))
+        own_ids = [x["id"] for x in (await http.get("/device/nozzles", headers=device)).json()]
+        station_nozzle_ids = [x["id"] for x in (await http.get(f"/stations/{sid}/nozzles", headers=auth)).json()]
+        reported = await http.put(f"/nozzles/{own_ids[0]}/live", headers=device,
+                                  json={"status": "idle", "litres": 7.5, "flowRate": 0})
+        kept = await redis.hgetall(f"nozzle-live:{own_ids[0]}")
+        foreign = await http.put(f"/nozzles/{foreign_nozzle}/live", headers=device,
+                                 json={"status": "fault", "litres": 0, "flowRate": 0})
+        foreign_after = await con.fetchval("SELECT status FROM nozzles WHERE nozzle_id = $1", int(foreign_nozzle))
+        owner_routes = [(await http.get(p, headers=device)).status_code
+                        for p in ("/stations", "/me", "/staff", f"/stations/{sid}/tanks")]
+        owner_as_device = await http.get("/device/nozzles", headers=auth)
+        rep.check("C19", "A device can report only its own station's nozzles, and opens none of the owner's pages",
+                  own_ids == station_nozzle_ids and reported.status_code == 204 and kept.get("litres") == "7.5"
+                  and (foreign.status_code, error_of(foreign)) == (404, "Nozzle not found.")
+                  and foreign_after == foreign_before and owner_routes == [401] * 4
+                  and owner_as_device.status_code == 401,
+                  f"Its nozzle list = the station's {len(own_ids)} nozzles: {own_ids == station_nozzle_ids}; own nozzle "
+                  f"-> {reported.status_code}; the same owner's other station's nozzle -> {foreign.status_code} "
+                  f"(status unchanged: {foreign_after == foreign_before}); owner pages with its token -> "
+                  f"{owner_routes}; an owner's token on the device route -> {owner_as_device.status_code}.")
+
+        changed = await http.put(f"/stations/{sid}/device-password", headers=auth, json={"password": station_pw + "-2"})
+        after_change = await http.get("/device/nozzles", headers=device)
+        old_password = await http.post("/device/login", json={"stationId": str(sid), "password": station_pw})
+        new_login = await http.post("/device/login", json={"stationId": str(sid), "password": station_pw + "-2"})
+        device2 = {"Authorization": f"Bearer {new_login.json().get('token', '')}"}
+        device_out = await http.post("/device/logout", headers=device2)
+        after_out = await http.get("/device/nozzles", headers=device2)
+        rep.check("C20", "Changing a station's password signs its device out at once; device logout works",
+                  changed.status_code == 204 and after_change.status_code == 401 and old_password.status_code == 401
+                  and new_login.status_code == 200 and device_out.status_code == 204 and after_out.status_code == 401,
+                  f"Password changed -> {changed.status_code}; the device's old token -> {after_change.status_code}; "
+                  f"old password -> {old_password.status_code}; new one -> {new_login.status_code}; logout -> "
+                  f"{device_out.status_code}, then -> {after_out.status_code}.")
+
+        # C21 -- many pumps reporting at the same moment. Redis Cloud caps
+        # open connections (30 on the free plan); a server that opened one
+        # per request would hit it and fail every request.
+        started = time.perf_counter()
+        burst = await asyncio.gather(*(
+            http.put(f"/nozzles/{own_ids[i % len(own_ids)]}/live", headers=auth,
+                     json={"status": "dispensing", "litres": i, "flowRate": 30})
+            for i in range(60)))
+        seconds = time.perf_counter() - started
+        codes = sorted({x.status_code for x in burst})
+        failed = [f"{x.status_code} {error_of(x)}" for x in burst if x.status_code != 204]
+        rep.check("C21", "60 pump readings arriving at the same moment are all accepted",
+                  codes == [204],
+                  f"60 readings for the station's {len(own_ids)} nozzles at once: replies {codes}, all done in "
+                  f"{seconds:.1f} s (the server keeps at most 10 Redis connections; the rest wait their turn)."
+                  + examples(failed))
+
+        # C22 -- logout
         out = await http.post("/auth/logout", headers=auth)
         gone = await redis.exists(f"session:{token}") == 0
         after = await http.get("/me", headers=auth)
-        rep.check("C17", "Logout deletes the session from Redis; the token stops working at once",
+        rep.check("C22", "Logout deletes the session from Redis; the token stops working at once",
                   out.status_code == 204 and gone and after.status_code == 401,
                   f"Logout -> {out.status_code}; Redis key gone: {gone}; /me afterwards -> {after.status_code}.")
     finally:
@@ -1184,14 +1296,18 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                 await con.execute("DELETE FROM stations WHERE owner_id = $1", owner_id)
                 await con.execute("DELETE FROM audit_log WHERE user_id = $1", owner_id)
                 await con.execute("DELETE FROM users WHERE user_id = $1", owner_id)
-            keys = nozzle_keys + [f"sales:v2:{s}:{p}" for s in station_ids for p in PERIODS] + [
+            device_keys = []
+            for s in station_ids:
+                device_keys += [f"device-session:{t}" for t in await redis.smembers(f"device-sessions:{s}")]
+                device_keys += [f"device-sessions:{s}", f"device-login-fail:{s}"]
+            keys = nozzle_keys + device_keys + [f"sales:v2:{s}:{p}" for s in station_ids for p in PERIODS] + [
                 f"login-fail:{lock_email.lower()}"]
             await redis.delete(*keys)
             left = await con.fetchval(
                 """SELECT (SELECT count(*) FROM users WHERE user_id = $1) + (SELECT count(*) FROM stations WHERE owner_id = $1)
                         + (SELECT count(*) FROM employees WHERE owner_id = $1)
                         + (SELECT count(*) FROM audit_log WHERE user_id = $1)""", owner_id)
-            rep.check("C18", "The temporary owner and everything it created are removed again", left == 0,
+            rep.check("C23", "The temporary owner and everything it created are removed again", left == 0,
                       f"Owner {email} (id {owner_id}), {len(station_ids)} stations and their tanks, pumps, nozzles, "
                       f"orders, staff and log entries deleted, plus {len(keys)} Redis keys; {left} rows left.")
 
@@ -1217,8 +1333,9 @@ async def run(args) -> int:
         pg_version = await con.fetchval("SHOW server_version")
         redis_version = (await redis.info("server")).get("redis_version")
         rep.facts.append(f"Run at {now:%d %b %Y %H:%M} station time ({settings.time_zone}) against {args.base_url}.")
-        rep.facts.append(f"PostgreSQL {pg_version}, database {settings.db_name}; Redis {redis_version} "
-                         f"at {settings.redis_where}.")
+        # The Redis host is left out: this file may be published, and the
+        # address of the database is nobody else's business.
+        rep.facts.append(f"PostgreSQL {pg_version}, database {settings.db_name}; Redis {redis_version}.")
         async def guarded(letter: str, part) -> None:
             # A part that crashes is a failed check, not a missing report.
             try:

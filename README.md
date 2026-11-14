@@ -19,6 +19,7 @@ Every calculation is in one file, [app/calculations.py](app/calculations.py). [A
 | `app/main.py` | The HTTP routes, sessions, the login lockout and the Redis caches. |
 | `app/cache.py`, `app/db.py`, `app/config.py` | The Redis and PostgreSQL connections, and the `.env` reader. |
 | `app/check.py`, `app/migrate.py` | Test the connections; bring the tables up to date and load or remove the demo data. |
+| `app/station_password.py` | Sets a gas station's own password, for its device to sign in with. |
 | `migrations/`, `seed/` | The schema migration and the demo data, the same files the Dart backend uses. |
 | `tests/` | Unit tests: calculations, validation, settings, and the HTTP layer against an in-memory fake database. |
 | `audit/` | The independent audit (`python -m audit`) and its own test (`python -m audit.mutation_test`). |
@@ -68,6 +69,7 @@ Run these from `C:\Flutter\parco_fuel_backend`. `py` below stands for `.\.venv\S
 | `py -m app.migrate --seed` | Also loads the demo data: `owner@parco.example` / `demo1234`. |
 | `py -m app.migrate --remove-demo --seed` | Reloads the demo data, so its year of sales ends today. |
 | `py -m app` | Starts the API on port 8080 (`SERVER_PORT`). `/health` checks both databases; `/docs` lists every endpoint and lets you try them. |
+| `py -m app.station_password 34` | Sets the password of gas station 34. Its device signs in with station ID 34 and this password. You type the password twice and it is never shown; devices signed in with the old one are signed out. |
 | `py -m pytest` | Runs the unit tests. They never touch the real database. |
 | `py -m audit` | Runs the audit against the running server and writes `AUDIT_RESULTS.md`. Options: `--base-url http://localhost:8081`, plus `--email` and `--password` for the owner to check. |
 | `py -m audit.mutation_test` | Tests the audit itself. It plants deliberate bugs in a copy of the backend and checks that the audit catches each one. It takes a few minutes and writes `MUTATION_RESULTS.md`. |
@@ -101,7 +103,7 @@ Nothing in the app changes.
 
 ## Endpoints
 
-Every route except the first three needs `Authorization: Bearer <token>` (the token comes from login or signup). Errors are always `{"error": "<message>"}`.
+Every route except `/health`, `/auth/signup`, `/auth/login` and `/device/login` needs `Authorization: Bearer <token>`. The token comes from login or signup, or for a station's device from `/device/login`. Errors are always `{"error": "<message>"}`.
 
 A station, tank or nozzle that isn't yours answers **404**, as if it didn't exist.
 
@@ -119,7 +121,11 @@ A station, tank or nozzle that isn't yours answers **404**, as if it didn't exis
 | `GET /stations/<id>/tanks` | Level, capacity, threshold and litres on order for each tank. |
 | `PUT /tanks/<id>/threshold` | `{litres}`: from 1 up to the tank's capacity. |
 | `GET /stations/<id>/nozzles` | The nozzles, with any live pump reading laid over the stored ones. |
-| `PUT /nozzles/<id>/live` | `{status, litres, flowRate}`, from a pump or the simulator. |
+| `PUT /nozzles/<id>/live` | `{status, litres, flowRate}`, from the station's device (its own nozzles only), the owner or the simulator. |
+| `PUT /stations/<id>/device-password` | The owner sets the station's own password: `{password}`, at least 8 characters. Signs out the station's devices. |
+| `POST /device/login` | A station's device signs in: `{stationId, password}`. Returns `{token, station}`. 5 wrong passwords lock that station's device sign-in for 15 minutes. |
+| `GET /device/nozzles` | (Device token.) The station's nozzles, to match the device's pump channels to nozzle ids. |
+| `POST /device/logout` | (Device token.) Ends the device's session. |
 | `GET/POST /stations/<id>/purchase-orders` | List orders, or reorder `{tankId, litres, vehicle?}`. An order larger than the tank's room is refused (422). |
 | `GET /stations/<id>/vehicle-logs` | Today's vehicle log. |
 | `GET/POST /staff` | List staff, or add someone: `{name, phone, role?, cnic?, email?}`. |
@@ -134,6 +140,20 @@ Losing Redis signs everyone out and empties the caches. It never loses business 
 | `login-fail:<email>` | The failed sign-ins; 5 lock the email. | 15 minutes from the first failure |
 | `sales:v2:<station>:<period>` | A cached sales report. | 60 seconds |
 | `nozzle-live:<nozzle>` | A pump's latest reading. | 5 minutes |
+| `device-session:<token>` | The station a device signed in to. | 30 days |
+| `device-sessions:<station>` | The station's device tokens, so a password change can sign them all out. | 30 days |
+| `device-login-fail:<station>` | Failed device sign-ins; 5 lock that station's device sign-in. | 15 minutes from the first failure |
+
+## Gas station devices
+
+Each gas station has its own ID (its station id, as `GET /stations` lists it) and its own password. The device at the station (its microcontroller) works like this:
+
+1. **The owner sets the password once.** Use `PUT /stations/<id>/device-password`, or `py -m app.station_password <id>` from this folder.
+2. **The device signs in** with `POST /device/login` `{"stationId": "34", "password": "..."}` and keeps the token it gets.
+3. **The device sends each reading** with `PUT /nozzles/<nozzle id>/live`, carrying that token. `GET /device/nozzles` lists the station's nozzle ids.
+4. **When a request answers 401**, the device signs in again. That happens after 30 days, or at once when the owner changes the password.
+
+A device's token only reaches its own station's nozzles. It opens none of the owner's pages, and another station's nozzle answers 404.
 
 ## Differences from the Dart backend
 
@@ -141,6 +161,7 @@ Losing Redis signs everyone out and empties the caches. It never loses business 
 |---|---|---|
 | Sales rows | Also include `petrolRevenue`, `dieselRevenue`, `octaneRevenue` and `totalRevenue`. | Litres only. |
 | Gross-profit report | `GET /stations/<id>/summary`. | Not available. |
+| Gas station devices | Each station has its own ID and password; its device signs in with them and reaches only that station's nozzles. | A device needs the owner's email login. |
 | Cached sales key | `sales:v2:...`, so the two never read each other's cache. | `sales:...` |
 | Unknown route | `404 {"error": "Not found."}`. | 401 without a token. |
 | Id too big for the database | 404. | A server error. |
