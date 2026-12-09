@@ -7,12 +7,12 @@ app/store.py can't hide behind the same mistake here.
 
 A. Data integrity: reads every table and checks the records agree with each
    other (sale totals, prices, payments, the stock ledger, tank levels,
-   meter readings, shift cash, purchase orders, deliveries, ...).
+   purchase orders, deliveries, ...).
 B. The API's figures: signs in as the demo owner and recomputes everything
    the API returns (sales per day/week/month, revenue, tank levels, pending
-   orders, nozzles, the vehicle log, gross profit, staff).
+   orders, nozzles, the vehicle log, gross profit).
 C. Changes, security and Redis: signs up a temporary owner, makes every
-   change the API offers (stations, reorders, thresholds, staff, live
+   change the API offers (stations, reorders, thresholds, live
    readings) and tests the security rules (sessions, the lockout, owner
    isolation), checks PostgreSQL and Redis after each, then deletes the
    temporary owner and everything it created.
@@ -209,7 +209,7 @@ async def section_a(rep: Report, con: asyncpg.Connection, now: datetime) -> None
         """SELECT n.nozzle_id, n.tank_id, p.station_id FROM nozzles n JOIN pumps p ON p.pump_id = n.pump_id""")}
     stations = await con.fetch("SELECT id, owner_id, no_of_nozzles FROM stations")
     sales = await con.fetch(
-        "SELECT sale_id, station_id, nozzle_id, shift_id, liters, unit_price, total_amount, sale_time, status FROM sales")
+        "SELECT sale_id, station_id, nozzle_id, liters, unit_price, total_amount, sale_time, status FROM sales")
     completed = [s for s in sales if s["status"] == "completed"]
     payments = await con.fetch("SELECT sale_id, payment_method, amount FROM payments")
     deliveries = await con.fetch(
@@ -219,18 +219,14 @@ async def section_a(rep: Report, con: asyncpg.Connection, now: datetime) -> None
         "SELECT ledger_id, tank_id, change_liters, reference_type, reference_id, recorded_at FROM stock_ledger")
     orders = await con.fetch(
         "SELECT purchase_order_id, station_id, tank_id, po_number, liters_ordered, status, ordered_at FROM purchase_orders")
-    shifts = {r["shift_id"]: r for r in await con.fetch(
-        "SELECT shift_id, station_id, start_time, end_time, status, opening_cash, closing_cash FROM shifts")}
-    readings = await con.fetch("SELECT shift_id, nozzle_id, opening_reading, closing_reading FROM nozzle_readings")
     dips = await con.fetch("SELECT tank_id, reading_liters, reading_time FROM tank_readings")
     prices = await con.fetch("SELECT product_id, price, effective_from, effective_to FROM price_history")
     vehicles = await con.fetch(
         "SELECT id, station_id, nozzle_id, fuel_type, liters, amount, status, created_at FROM vehicle_transactions")
     users = await con.fetch("SELECT user_id, password_hash FROM users")
-    employees = await con.fetch("SELECT employee_id, owner_id, station_id FROM employees")
     rep.facts.append(
         f"Data audited: {len(sales):,} sales, {len(payments):,} payments, {len(deliveries):,} deliveries, "
-        f"{len(ledger):,} stock-ledger rows, {len(tanks)} tanks, {len(nozzles)} nozzles, {len(shifts)} shifts, "
+        f"{len(ledger):,} stock-ledger rows, {len(tanks)} tanks, {len(nozzles)} nozzles, "
         f"{len(orders)} purchase orders, {len(stations)} stations."
     )
 
@@ -358,112 +354,21 @@ async def section_a(rep: Report, con: asyncpg.Connection, now: datetime) -> None
     for s in sales:
         if s["station_id"] != nozzles[s["nozzle_id"]]["station_id"]:
             problems.append(f"sale {s['sale_id']} is filed under another station than its nozzle")
-        if s["shift_id"] is not None and shifts[s["shift_id"]]["station_id"] != s["station_id"]:
-            problems.append(f"sale {s['sale_id']} is in another station's shift")
     for nid, nz in nozzles.items():
         if tanks[nz["tank_id"]]["station_id"] != nz["station_id"]:
             problems.append(f"nozzle {nid} draws from another station's tank")
     for o in orders:
         if tanks[o["tank_id"]]["station_id"] != o["station_id"]:
             problems.append(f"order {o['po_number']} is for another station's tank")
-    station_owner = {s["id"]: s["owner_id"] for s in stations}
-    for e in employees:
-        if e["station_id"] is not None and station_owner.get(e["station_id"]) != e["owner_id"]:
-            problems.append(f"employee {e['employee_id']} works at a station their owner doesn't own")
     for v in vehicles:
         if v["nozzle_id"] is not None:
             nz = nozzles[v["nozzle_id"]]
             grade = products[tanks[nz["tank_id"]]["product_id"]]["name"]
             if nz["station_id"] != v["station_id"] or grade != v["fuel_type"]:
                 problems.append(f"vehicle entry {v['id']} doesn't match its nozzle's station or fuel")
-    rep.check("A8", "Sales, nozzles, orders, staff and vehicle entries all belong to one consistent station",
-              not problems, f"{len(sales) + len(nozzles) + len(orders) + len(employees) + len(vehicles):,} records "
+    rep.check("A8", "Sales, nozzles, orders and vehicle entries all belong to one consistent station",
+              not problems, f"{len(sales) + len(nozzles) + len(orders) + len(vehicles):,} records "
               f"checked.{examples(problems)}")
-
-    # A9/A10 -- nozzle meters
-    sold_by_nozzle: dict[int, list] = defaultdict(list)
-    for s in completed:
-        sold_by_nozzle[s["nozzle_id"]].append((s["sale_time"], s["liters"]))
-    index = {}
-    for nid, items in sold_by_nozzle.items():
-        items.sort(key=lambda x: x[0])
-        prefix = [ZERO]
-        for _, litres in items:
-            prefix.append(prefix[-1] + litres)
-        index[nid] = ([t for t, _ in items], prefix)
-
-    def sold(nozzle_id: int, start: datetime, end: datetime | None) -> Decimal:
-        times, prefix = index.get(nozzle_id, ([], [ZERO]))
-        hi = len(times) if end is None else bisect_left(times, end)
-        return prefix[hi] - prefix[bisect_left(times, start)]
-
-    meter_bad, closed = [], 0
-    for r in readings:
-        sh = shifts[r["shift_id"]]
-        if r["closing_reading"] is None:
-            if sh["status"] == "closed":
-                meter_bad.append(f"shift {sh['shift_id']} is closed but nozzle {r['nozzle_id']} has no closing reading")
-            continue
-        closed += 1
-        dispensed = r["closing_reading"] - r["opening_reading"]
-        expected_litres = sold(r["nozzle_id"], sh["start_time"], sh["end_time"])
-        if dispensed != expected_litres:
-            meter_bad.append(f"shift {sh['shift_id']} nozzle {r['nozzle_id']}: meter {dispensed} L, sales {expected_litres} L")
-    rep.check("A9", "Each shift's meter movement (closing - opening) = the litres its sales record", not meter_bad,
-              f"{closed:,} closed shift-nozzle readings compared with the sales in each shift.{examples(meter_bad)}")
-
-    jumps, pairs = [], 0
-    by_nozzle: dict[int, list] = defaultdict(list)
-    for r in readings:
-        by_nozzle[r["nozzle_id"]].append((shifts[r["shift_id"]], r))
-    for nid, items in by_nozzle.items():
-        items.sort(key=lambda x: x[0]["start_time"])
-        for (prev_shift, prev), (next_shift, nxt) in zip(items, items[1:]):
-            if prev["closing_reading"] is None:
-                continue
-            pairs += 1
-            between = sold(nid, prev_shift["end_time"], next_shift["start_time"])
-            if nxt["opening_reading"] != prev["closing_reading"] + between:
-                jumps.append(f"nozzle {nid}: closed at {prev['closing_reading']}, next opened at {nxt['opening_reading']}")
-    rep.check("A10", "Meters never jump: each shift opens where the last one closed (plus any sales between)",
-              not jumps, f"{pairs:,} consecutive shift pairs.{examples(jumps)}")
-
-    # A11 -- shift cash
-    method_paid: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    for p in payments:
-        if p["payment_method"] == "Cash":
-            method_paid[p["sale_id"]] += p["amount"]
-    cash_by_shift: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    for s in completed:
-        if s["shift_id"] is not None:
-            cash_by_shift[s["shift_id"]] += method_paid[s["sale_id"]]
-    cash_bad = []
-    for sid, sh in shifts.items():
-        if sh["status"] == "closed":
-            want = sh["opening_cash"] + cash_by_shift[sid]
-            if sh["closing_cash"] != want:
-                cash_bad.append(f"shift {sid}: closing {sh['closing_cash']}, opening + cash sales = {want}")
-        elif sh["closing_cash"] is not None:
-            cash_bad.append(f"open shift {sid} already has closing cash")
-    rep.check("A11", "Each closed shift's closing cash = opening float + its cash sales", not cash_bad,
-              f"{len(shifts)} shifts.{examples(cash_bad)}")
-
-    # A12 -- sales filed under the right shift
-    station_shifts: dict[int, list] = defaultdict(list)
-    for sh in shifts.values():
-        station_shifts[sh["station_id"]].append(sh)
-    misfiled, unfiled = [], []
-    for s in completed:
-        if s["shift_id"] is not None:
-            sh = shifts[s["shift_id"]]
-            if not (sh["start_time"] <= s["sale_time"] and (sh["end_time"] is None or s["sale_time"] < sh["end_time"])):
-                misfiled.append(f"sale {s['sale_id']} at {s['sale_time']:%d %b %H:%M} is outside shift {sh['shift_id']}")
-        elif any(sh["start_time"] <= s["sale_time"] and (sh["end_time"] is None or s["sale_time"] < sh["end_time"])
-                 for sh in station_shifts[s["station_id"]]):
-            unfiled.append(s["sale_id"])
-    rep.check("A12", "Every sale made during a shift is filed under that shift", not misfiled and not unfiled,
-              f"{len(completed):,} sales: {len(misfiled)} outside their shift, {len(unfiled)} made during a shift "
-              f"but not filed under it.{examples(misfiled)}")
 
     # A13 -- pending orders fit their tank
     pending: dict[int, Decimal] = defaultdict(lambda: ZERO)
@@ -529,7 +434,7 @@ async def section_a(rep: Report, con: asyncpg.Connection, now: datetime) -> None
     future = []
     for table, column in [("sales", "sale_time"), ("payments", "paid_at"), ("deliveries", "delivery_date"),
                           ("stock_ledger", "recorded_at"), ("purchase_orders", "ordered_at"),
-                          ("shifts", "start_time"), ("tank_readings", "reading_time"),
+                          ("tank_readings", "reading_time"),
                           ("vehicle_transactions", "created_at"), ("audit_log", "action_time"),
                           ("stock_adjustments", "adjusted_at")]:
         count = await con.fetchval(f"SELECT count(*) FROM {table} WHERE {column} > $1", slack)
@@ -616,8 +521,6 @@ async def check_database_rules(rep: Report, con: asyncpg.Connection) -> None:
         a["station_id"]) if a else None
     ledger = await con.fetchrow("SELECT reference_type, reference_id FROM stock_ledger LIMIT 1")
     open_price = await con.fetchrow("SELECT product_id FROM price_history WHERE effective_to IS NULL LIMIT 1")
-    staff = await con.fetchval("SELECT employee_id FROM employees LIMIT 1")
-    person = await con.fetchrow("SELECT owner_id, cnic FROM employees WHERE cnic IS NOT NULL LIMIT 1")
 
     # (what, SQL, args, the rule that must refuse it: a constraint name or words of the trigger's message)
     tries: list[tuple[str, str, tuple, str]] = []
@@ -633,20 +536,15 @@ async def check_database_rules(rep: Report, con: asyncpg.Connection) -> None:
              "INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id) "
              "VALUES ($1, -5, 'delivery', -1)", (a["tank_id"],), "stock_ledger_direction_check"),
         ]
-        if staff:
-            tries.append(("a stock correction of 0 litres",
-                          "INSERT INTO stock_adjustments (tank_id, adjusted_by, adjustment_liters, reason) "
-                          "VALUES ($1, $2, 0, 'audit')", (a["tank_id"], staff), "stock_adjustments_not_zero"))
+        tries.append(("a stock correction of 0 litres",
+                      "INSERT INTO stock_adjustments (tank_id, adjustment_liters, reason) VALUES ($1, 0, 'audit')",
+                      (a["tank_id"],), "stock_adjustments_not_zero"))
     if ledger:
         tries.append(("the same sale or delivery in the ledger twice",
                       "INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id) "
                       "SELECT tank_id, change_liters, reference_type, reference_id FROM stock_ledger "
                       "WHERE reference_type = $1 AND reference_id = $2", (ledger["reference_type"], ledger["reference_id"]),
                       "stock_ledger_one_row_per_source"))
-    if person:
-        tries.append(("the same person (CNIC) twice for one owner",
-                      "INSERT INTO employees (owner_id, full_name, position, cnic) VALUES ($1, 'Audit', 'Attendant', $2)",
-                      (person["owner_id"], person["cnic"]), "employees_owner_cnic_key"))
     if open_price:
         tries.append(("a second current price for one grade",
                       "INSERT INTO price_history (product_id, price, effective_from) VALUES ($1, 1, localtimestamp)",
@@ -991,14 +889,6 @@ async def section_b(rep: Report, con, redis: Redis, http: httpx.AsyncClient, arg
                   f"{checks['B10'].compared} reports (4 periods per station) recomputed. Last 28 days: "
                   + "; ".join(margins) + "." + examples(checks["B10"].items))
 
-        api_staff = (await http.get("/staff", headers=auth)).json()
-        db_staff = await con.fetch(
-            """SELECT employee_id, full_name, position, phone, status FROM employees
-               WHERE owner_id = $1 AND status <> 'terminated' ORDER BY employee_id""", owner_id)
-        want = [{"id": str(e["employee_id"]), "name": e["full_name"], "role": e["position"], "phone": e["phone"] or "",
-                 "status": e["status"]} for e in db_staff]
-        rep.check("B11", "Staff: the owner's current staff (former staff hidden)", api_staff == want,
-                  f"{len(want)} staff: " + ", ".join(f"{s['name']} ({s['role']}, {s['status']})" for s in want) + ".")
         rep.check("B12", "Sales reports are cached in Redis for 60 seconds, and the cached copy is identical",
                   not checks["B12"].items, f"{checks['B12'].compared} reports read twice.{examples(checks['B12'].items)}")
     finally:
@@ -1165,18 +1055,6 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
         rep.check("C8", "Editing a station's location never changes its name",
                   e.status_code == 200 and (row["name"], row["address"]) == ("Audit Pumps", "New Audit Road"),
                   f"{e.status_code}; database now: name \"{row['name']}\", address \"{row['address']}\".")
-
-        # C9 -- staff
-        cnic = f"99999-{secrets.randbelow(10 ** 7):07d}-{secrets.randbelow(10)}"
-        s1 = await http.post("/staff", headers=auth, json={"name": "Audit Person", "phone": "0300-0000000", "cnic": cnic})
-        s2 = await http.post("/staff", headers=auth, json={"name": "Someone Else", "phone": "0300-0000001", "cnic": cnic})
-        listed = (await http.get("/staff", headers=auth)).json()
-        rep.check("C9", "Staff: added as Attendant by default, listed, one person per CNIC",
-                  s1.status_code == 201 and s1.json()["role"] == "Attendant"
-                  and [m["name"] for m in listed] == ["Audit Person"]
-                  and (s2.status_code, error_of(s2)) == (409, "You already have a staff member with this CNIC."),
-                  f"Add -> {s1.status_code} ({s1.json().get('role')}); same CNIC again -> {s2.status_code} "
-                  f"\"{error_of(s2)}\"; list: {[m['name'] for m in listed]}.")
 
         # C10 -- another owner's records are out of reach
         other = await con.fetchrow(
@@ -1378,12 +1256,12 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                                  json={"status": "fault", "litres": 0, "flowRate": 0})
         foreign_after = await con.fetchval("SELECT status FROM nozzles WHERE nozzle_id = $1", int(foreign_nozzle))
         owner_routes = [(await http.get(p, headers=device)).status_code
-                        for p in ("/stations", "/me", "/staff", f"/stations/{sid}/tanks")]
+                        for p in ("/stations", "/me", f"/stations/{sid}/tanks")]
         owner_as_device = await http.get("/device/nozzles", headers=auth)
         rep.check("C19", "A device can report only its own station's nozzles, and opens none of the owner's pages",
                   own_ids == station_nozzle_ids and reported.status_code == 204 and kept.get("litres") == "7.5"
                   and (foreign.status_code, error_of(foreign)) == (404, "Nozzle not found.")
-                  and foreign_after == foreign_before and owner_routes == [401] * 4
+                  and foreign_after == foreign_before and owner_routes == [401] * 3
                   and owner_as_device.status_code == 401,
                   f"Its nozzle list = the station's {len(own_ids)} nozzles: {own_ids == station_nozzle_ids}; own nozzle "
                   f"-> {reported.status_code}; the same owner's other station's nozzle -> {foreign.status_code} "
@@ -1426,8 +1304,7 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
         owner_only = [(await http.request(method, path, headers=st, json=body)).status_code for method, path, body in (
             ("POST", "/stations", {"name": "Audit X", "nozzleCounts": {"Petrol": 1}, "capacities": {"Petrol": 1000}}),
             ("PATCH", f"/stations/{sid}", {"location": "Hijacked"}),
-            ("PUT", f"/stations/{sid}/device-password", {"password": "hijacked-pass"}),
-            ("GET", "/staff", None))]
+            ("PUT", f"/stations/{sid}/device-password", {"password": "hijacked-pass"}))]
         stations_after = await con.fetchval("SELECT count(*) FROM stations WHERE owner_id = $1", owner_id)
         still_current = await http.post("/auth/station-login", json={"stationId": str(sid), "password": current_pw})
         if still_current.status_code == 200:
@@ -1441,7 +1318,7 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                   and st_login.status_code == 200 and st_email == "" and st_value == f"{owner_id}:{sid}"
                   and st_listed == [str(sid)] and own_reads == [200] * len(reads)
                   and other_reads == [404] * len(reads) and other_set.status_code == 404 and other_kept
-                  and owner_only == [403] * 4 and stations_after == stations_before
+                  and owner_only == [403] * 3 and stations_after == stations_before
                   and still_current.status_code == 200
                   and changed_again.status_code == 204 and st_after.status_code == 401
                   and owner_after.status_code == 200,
@@ -1449,7 +1326,7 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                   f"\"{st_email}\"; Redis holds owner:station \"{st_value}\"); it lists stations {st_listed}; its "
                   f"own station's 6 reads -> {own_reads}; the same owner's other station -> {other_reads}, that "
                   f"station's tank threshold -> {other_set.status_code} (unchanged: {other_kept}); add station, edit "
-                  f"station, station password, staff -> {owner_only}; the owner changing the station password signs "
+                  f"station, station password -> {owner_only}; the owner changing the station password signs "
                   f"it out -> {st_after.status_code}, the owner stays signed in -> {owner_after.status_code}.")
 
         # C25 -- a finished fill joins the AI sales agent's queue (the Redis
@@ -1723,7 +1600,6 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                                       (SELECT pump_id FROM pumps WHERE station_id IN ({stations_of}))""", owner_id)
                 await con.execute(f"DELETE FROM pumps WHERE station_id IN ({stations_of})", owner_id)
                 await con.execute(f"DELETE FROM tanks WHERE station_id IN ({stations_of})", owner_id)
-                await con.execute("DELETE FROM employees WHERE owner_id = $1", owner_id)
                 await con.execute("DELETE FROM stations WHERE owner_id = $1", owner_id)
                 await con.execute("DELETE FROM audit_log WHERE user_id = $1", owner_id)
                 await con.execute("DELETE FROM users WHERE user_id = $1", owner_id)
@@ -1739,11 +1615,10 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
             await redis.delete(*keys)
             left = await con.fetchval(
                 """SELECT (SELECT count(*) FROM users WHERE user_id = $1) + (SELECT count(*) FROM stations WHERE owner_id = $1)
-                        + (SELECT count(*) FROM employees WHERE owner_id = $1)
                         + (SELECT count(*) FROM audit_log WHERE user_id = $1)""", owner_id)
             rep.check("C23", "The temporary owner and everything it created are removed again", left == 0,
                       f"Owner {email} (id {owner_id}), {len(station_ids)} stations and their tanks, pumps, nozzles, "
-                      f"orders, staff and log entries deleted, plus {len(keys)} Redis keys; {left} rows left.")
+                      f"orders and log entries deleted, plus {len(keys)} Redis keys; {left} rows left.")
 
 
 # ---- Running it --------------------------------------------------------------------------------

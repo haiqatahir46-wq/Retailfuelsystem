@@ -12,7 +12,7 @@
 - reorder limits;
 - weighted average cost, cost of goods sold, gross profit and margin.
 
-**The data agrees with itself.** Every sale total, payment, stock movement, tank level, meter reading and shift cash count checks out. The one gap is that the price list starts later than the sales (finding F5).
+**The data agrees with itself.** Every sale total, payment, stock movement and tank level checks out. The one gap is that the price list starts later than the sales (finding F5).
 
 **The security rules hold.** All of these work as intended:
 
@@ -37,7 +37,7 @@ Results as of 7 December 2026:
 | Layer | Result |
 |---|---|
 | Unit tests (`py -m pytest`): calculations, input checks, settings, every route against a fake database, two-step login (including the RFC 6238 reference codes), Save Log, and the AI sales agent (Python version and n8n routes) against a fake Claude | **240 passed** |
-| Independent audit (`py -m audit`), 66 checks on the real data and the running server | **65 passed, 0 failed, 1 warning** on 9 Dec, signed in as the limited `parco_app` account ([AUDIT_RESULTS.md](AUDIT_RESULTS.md)) |
+| Independent audit (`py -m audit`), 60 checks on the real data and the running server | **59 passed, 0 failed, 1 warning** on 9 Dec, signed in as the limited `parco_app` account ([AUDIT_RESULTS.md](AUDIT_RESULTS.md)) |
 | Mutation test of the audit (`py -m audit.mutation_test`), 32 planted bugs | **32 of 32 caught** on 30 Nov: 31 in the full run, and the one whose run the PC slept through caught when run again on its own; the control run with no bug passed ([MUTATION_RESULTS.md](MUTATION_RESULTS.md)) |
 | The Flutter app's full live test (`test/live_full_test.dart`): every change the app makes, through its own code, as a temporary owner | **Passed** on 29 Nov: 19 actions, each stored and read back after signing in again |
 | The AI agent in n8n, end to end with a stand-in Claude (`n8n/test_n8n_agent.py`) | **13 of 13 checks passed** ([N8N_AGENT_AUDIT.md](N8N_AGENT_AUDIT.md)) |
@@ -111,9 +111,6 @@ Part A also checks the data rules that the app relies on:
 | A4 | Every stock movement is in the ledger once. |
 | A5 | Each tank's level = its opening stock + its ledger movements. |
 | A6 | Replaying the ledger, no tank ever went below 0 or above its capacity. |
-| A9 | Each shift's meter movement = the litres its sales recorded. |
-| A10 | Meters never jump between shifts. |
-| A11 | Closing cash = opening float + cash sales. |
 | A15 | Each delivered order has one delivery of exactly what was ordered. |
 | A22 | Tank dips are within 19.79 L of the book stock. |
 | A23 | Every foreign key has an index, so finding or deleting a parent's rows doesn't read the whole table. |
@@ -172,6 +169,8 @@ On 7 December the database itself was audited (`py -m audit.db_probe`, read-only
 - **24 of the 38 foreign keys had no index (F17).** Finding a sale's payment read all 7,304 payments, and so did deleting a row anything points at. Migration `005_foreign_key_indexes.sql` adds the 24 indexes and gathers fresh statistics (12 tables, the four biggest among them, had never been analyzed). Timed with `py -m audit.db_timing`, a sale's payment went from 1.349 ms to 0.012 ms (7,304 rows read → 1), a shift's sales from 1.505 to 0.024 ms. Check A23 keeps every foreign key indexed.
 
 Two security settings were left for the owner to decide (F18, F19).
+
+On 9 December, later, **staff and shifts were taken out of the project** (they are out of its scope). Migration `008_remove_staff_and_shifts.sql` dropped the `employees`, `shifts` and `nozzle_readings` tables and the columns that pointed at them (who made a sale, received a delivery, made a stock correction or dipped a tank); sales, payments, deliveries, stock and dips stay. The `/staff` routes, the app's Staff Management screens and the demo data's staff and shifts went too, and so did the 6 audit checks about them (A9–A12 meters and shift cash, B11 and C9 staff): the audit now has 60 checks. The migration was tried first on a throwaway copy, with the demo data reloaded there, after a backup. The CNIC part of F8 no longer applies.
 
 On 9 December the security was finished for real owners (F6, F8, F18, F19):
 

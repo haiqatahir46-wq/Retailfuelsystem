@@ -658,8 +658,7 @@ class Store:
         self, *, stream_id: str, nozzle_id: int, litres: Decimal, ended_at: datetime, reason: str, model: str
     ) -> dict[str, Any] | None:
         """Saves a fill the agent judged a real sale, in one transaction:
-        the sale (litres x the price in effect when the fill ended, filed
-        under the station's open shift if there is one), its payment (Cash:
+        the sale (litres x the price in effect when the fill ended), its payment (Cash:
         the pump can't know how the customer paid), the stock-ledger entry,
         the lower tank level, and the agent's decision.
 
@@ -690,18 +689,12 @@ class Store:
                     WHERE n.nozzle_id = $1""",
                 nozzle_id, ended_at,
             )
-            shift = await con.fetchrow(
-                "SELECT shift_id, employee_id FROM shifts WHERE station_id = $1 AND status = 'open' LIMIT 1",
-                ctx["station_id"],
-            )
             total = calc.sale_total(litres, ctx["price"])
             sale_id = await con.fetchval(
-                """INSERT INTO sales (station_id, nozzle_id, employee_id, shift_id, liters, unit_price,
-                                      total_amount, sale_time)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                """INSERT INTO sales (station_id, nozzle_id, liters, unit_price, total_amount, sale_time)
+                   VALUES ($1, $2, $3, $4, $5, $6)
                    RETURNING sale_id""",
-                ctx["station_id"], nozzle_id, shift["employee_id"] if shift else None,
-                shift["shift_id"] if shift else None, litres, ctx["price"], total, ctx["ended_local"],
+                ctx["station_id"], nozzle_id, litres, ctx["price"], total, ctx["ended_local"],
             )
             await con.execute(
                 "INSERT INTO payments (sale_id, payment_method, amount, paid_at) VALUES ($1, 'Cash', $2, $3)",
@@ -847,36 +840,6 @@ class Store:
                                    "liters": litres, "amount": amount, "vehicle_type": vehicle, "status": status})
             return _log_json(row)
 
-    # ---- Staff (employees) ----------------------------------------------------
-
-    async def staff(self, owner_id: int) -> list[dict[str, Any]]:
-        """The owner's current staff (terminated people hidden), oldest first."""
-        rows = await self._pool.fetch(
-            """SELECT employee_id, full_name, position, phone, status FROM employees
-               WHERE owner_id = $1 AND status <> 'terminated' ORDER BY employee_id""",
-            owner_id,
-        )
-        return [_staff_json(r) for r in rows]
-
-    async def add_staff(
-        self, *, owner_id: int, name: str, role: str, phone: str, cnic: str | None, email: str | None
-    ) -> dict[str, Any] | None:
-        """Adds a staff member; None when this owner already has someone with that CNIC
-        (unique per owner: migration 007)."""
-        async with self._pool.acquire() as con, con.transaction():
-            row = await con.fetchrow(
-                """INSERT INTO employees (owner_id, full_name, position, phone, cnic, email)
-                   VALUES ($1, $2, $3, $4, $5, $6)
-                   ON CONFLICT (owner_id, cnic) DO NOTHING
-                   RETURNING employee_id, full_name, position, phone, status""",
-                owner_id, name, role, phone, cnic, email,
-            )
-            if row is None:
-                return None
-            await self._audit(con, user_id=owner_id, action="INSERT", table="employees",
-                              record_id=row["employee_id"], new={"full_name": name, "position": role})
-            return _staff_json(row)
-
     async def _station_json(self, row: asyncpg.Record) -> dict[str, Any]:
         return {
             "id": str(row["id"]),
@@ -932,16 +895,6 @@ def _log_json(row: asyncpg.Record) -> dict[str, Any]:
         "loggedAt": _iso(row["logged_at"]),
         "nozzleId": None if row["nozzle_id"] is None else str(row["nozzle_id"]),
         "plateNumber": row["plate_number"],
-    }
-
-
-def _staff_json(row: asyncpg.Record) -> dict[str, Any]:
-    return {
-        "id": str(row["employee_id"]),
-        "name": row["full_name"],
-        "role": row["position"],
-        "phone": row["phone"] or "",
-        "status": row["status"],
     }
 
 

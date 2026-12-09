@@ -42,7 +42,6 @@ async def _main(email: str) -> int:
                                   (SELECT pump_id FROM pumps WHERE station_id IN ({stations}))""", owner_id)
             await con.execute(f"DELETE FROM pumps WHERE station_id IN ({stations})", owner_id)
             await con.execute(f"DELETE FROM tanks WHERE station_id IN ({stations})", owner_id)
-            await con.execute("DELETE FROM employees WHERE owner_id = $1", owner_id)
             await con.execute("DELETE FROM stations WHERE owner_id = $1", owner_id)
             await con.execute("DELETE FROM audit_log WHERE user_id = $1", owner_id)
             await con.execute("DELETE FROM users WHERE user_id = $1", owner_id)
@@ -60,7 +59,7 @@ async def _main(email: str) -> int:
     finally:
         await r.aclose()
     print(f"Removed {email} (owner {owner_id}), {len(station_ids)} stations with their tanks, pumps, "
-          f"{len(nozzle_ids)} nozzles, orders, log entries and staff, and {removed_keys} Redis keys.")
+          f"{len(nozzle_ids)} nozzles, orders and log entries, and {removed_keys} Redis keys.")
     return 0
 
 

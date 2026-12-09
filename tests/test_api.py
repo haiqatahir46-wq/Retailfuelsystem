@@ -163,14 +163,13 @@ class FakeStore:
     def __init__(self):
         self.calls: Counter[str] = Counter()
         self.ping_error: Exception | None = None
-        self.staff_error: Exception | None = None
+        self.stations_error: Exception | None = None
         self.tank = {"id": "100", "stationId": "10", "fuelName": "Petrol", "capacity": 25000.0,
                      "threshold": 18000.0, "currentVolume": 7000.0, "pendingLitres": 2000.0}
         self.second_tank = {"id": "101", "stationId": "12", "fuelName": "Diesel", "capacity": 20000.0,
                             "threshold": 5000.0, "currentVolume": 9000.0, "pendingLitres": 0.0}
         self.nozzle = {"id": "1000", "pumpNumber": 1, "nozzleNumber": 1, "fuelName": "Petrol", "litres": 12.0,
                        "flowRate": 0.0, "lastUpdated": "2026-01-01T00:00:00.000000Z", "status": "idle"}
-        self.cnics = {"35202-1111111-1"}
         self.device_passwords = {10: "station-pass-10", 20: "station-pass-20"}
         self.last: dict[str, object] = {}
         self.decided: dict[str, dict] = {}  # the AI agent's decisions, by queue entry id
@@ -229,6 +228,8 @@ class FakeStore:
         return (owner_id, station_id) in {(1, 10), (1, 12), (2, 20)}
 
     async def stations(self, owner_id):
+        if self.stations_error:
+            raise self.stations_error
         if owner_id != 1:
             return []
         return [{"id": "10", "name": "Main", "location": "", "status": "active",
@@ -384,16 +385,6 @@ class FakeStore:
         self.logs.append((station_id, entry))
         return entry
 
-    async def staff(self, owner_id):
-        if self.staff_error:
-            raise self.staff_error
-        return []
-
-    async def add_staff(self, *, owner_id, name, role, phone, cnic, email):
-        if cnic in self.cnics:
-            return None
-        self.last["staff"] = dict(name=name, role=role, phone=phone, cnic=cnic, email=email)
-        return {"id": "7", "name": name, "role": role, "phone": phone, "status": "active"}
 
 
 @pytest.fixture
@@ -427,7 +418,7 @@ def test_health(api):
 # ---- Sessions ------------------------------------------------------------------------
 
 def test_every_signed_in_route_needs_a_session(api):
-    for method, path in [("get", "/me"), ("get", "/stations"), ("post", "/stations"), ("get", "/staff"),
+    for method, path in [("get", "/me"), ("get", "/stations"), ("post", "/stations"), 
                          ("get", "/stations/10/sales"), ("put", "/tanks/100/threshold"),
                          ("post", "/auth/logout"), ("put", "/nozzles/1000/live")]:
         assert _error(getattr(api.client, method)(path)) == (401, "Please sign in."), path
@@ -513,7 +504,7 @@ def test_login_checks(api):
         422, '"password" is required.',
     )
     r = api.client.post("/auth/login", json={"email": "manager@example.com", "password": "secret1"})
-    assert _error(r) == (403, "This app is for station owners. Staff sign-in is coming later.")
+    assert _error(r) == (403, "This app is for station owners.")
 
 
 def test_logout_ends_the_session(api):
@@ -699,7 +690,7 @@ def test_a_device_reports_only_its_own_stations_nozzles(api):
     assert _error(api.client.put("/nozzles/2000/live", json=live, headers=device)) == (404, "Nozzle not found.")
     assert [n["id"] for n in api.client.get("/device/nozzles", headers=device).json()] == ["1000"]
     # Its token opens no owner route, and an owner's token is not a device's.
-    for path in ("/stations", "/me", "/staff", "/stations/10/tanks"):
+    for path in ("/stations", "/me", "/stations/10/tanks"):
         assert _error(api.client.get(path, headers=device))[0] == 401, path
     assert _error(api.client.get("/device/nozzles", headers=AUTH))[0] == 401
 
@@ -1145,20 +1136,6 @@ def test_save_log_is_for_the_callers_own_stations(api):
     assert api.client.post("/stations/12/vehicle-logs", json=diesel, headers=AUTH).json()["amount"] == 1219.2
 
 
-@pytest.mark.parametrize("typed", ["35202-7654321-9", "3520276543219", "35202 7654321 9"])
-def test_a_staff_cnic_is_stored_one_way_however_it_was_typed(api, typed):
-    r = api.client.post("/staff", json={"name": "Ali Raza", "phone": "0303-4567890", "cnic": typed}, headers=AUTH)
-    assert r.status_code == 201
-    assert api.store.last["staff"]["cnic"] == "35202-7654321-9"
-
-
-def test_the_same_cnic_typed_another_way_is_still_the_same_person(api):
-    r = api.client.post("/staff", json={"name": "X", "phone": "0300-1111111", "cnic": "3520211111111"}, headers=AUTH)
-    assert _error(r) == (409, "You already have a staff member with this CNIC.")
-    r = api.client.post("/staff", json={"name": "X", "phone": "0300-1111111", "cnic": "12345"}, headers=AUTH)
-    assert _error(r) == (422, "Enter the 13-digit CNIC.")
-
-
 def test_signing_in_to_the_app_with_a_station_id_and_password(api):
     r = _station_login(api, station=10)  # the id as a number works too
     assert r.status_code == 200
@@ -1218,10 +1195,8 @@ def test_a_station_sign_in_cant_change_the_account(api):
     assert _error(api.client.patch("/stations/10", json={"location": "Lahore"}, headers=station)) == OWNER_ONLY
     assert _error(api.client.put("/stations/10/device-password", json={"password": "hijacked-pass"},
                                  headers=station)) == OWNER_ONLY
-    assert _error(api.client.get("/staff", headers=station)) == OWNER_ONLY
-    assert _error(api.client.post("/staff", json={"name": "A", "phone": "0300"}, headers=station)) == OWNER_ONLY
     assert api.store.device_passwords[10] == "station-pass-10"
-    assert "create_station" not in api.store.last and "staff" not in api.store.last
+    assert "create_station" not in api.store.last
 
 
 def test_the_app_and_the_device_share_the_station_password_lockout(api):
@@ -1256,7 +1231,7 @@ def test_station_sign_in_logout(api):
     assert _error(api.client.get("/stations", headers=station))[0] == 401
 
 
-# ---- Stations and staff -----------------------------------------------------------------------
+# ---- Stations -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     ("body", "message"),
@@ -1294,17 +1269,6 @@ def test_edit_station(api):
     assert api.client.patch("/stations/10", json={"location": "GT Road"}, headers=AUTH).json()["location"] == "GT Road"
 
 
-def test_staff(api):
-    post = lambda body: api.client.post("/staff", json=body, headers=AUTH)  # noqa: E731
-    assert _error(post({"name": "A", "phone": "1", "email": "bad"})) == (422, "Enter a valid email address.")
-    assert _error(post({"name": "A"})) == (422, '"phone" is required.')
-    assert _error(post({"name": "A", "phone": "1", "cnic": "35202-1111111-1"})) == (
-        409, "You already have a staff member with this CNIC.",
-    )
-    assert post({"name": "A", "phone": "1", "role": "", "email": ""}).status_code == 201
-    assert api.store.last["staff"] == {"name": "A", "role": "Attendant", "phone": "1", "cnic": None, "email": None}
-
-
 # ---- Errors -----------------------------------------------------------------------------------
 
 def test_bad_bodies(api):
@@ -1319,11 +1283,11 @@ def test_unknown_routes_answer_in_json(api):
 
 
 def test_an_unexpected_error_never_reaches_the_client(api):
-    api.store.staff_error = RuntimeError('relation "employees" does not exist')
+    api.store.stations_error = RuntimeError('relation "stations" does not exist')
     client = TestClient(app, raise_server_exceptions=False)
-    r = client.get("/staff", headers=AUTH)
+    r = client.get("/stations", headers=AUTH)
     assert _error(r) == (500, "Something went wrong on the server.")
-    assert "employees" not in r.text
+    assert "relation" not in r.text
 
 
 def test_cors_preflight(api):

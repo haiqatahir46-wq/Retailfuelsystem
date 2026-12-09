@@ -18,10 +18,10 @@ QUERIES = {
                                  "SELECT tank_id FROM tanks ORDER BY tank_id LIMIT 1"),
     "deliveries of one tank": ("SELECT * FROM deliveries WHERE tank_id = $1 ORDER BY delivery_date DESC LIMIT 20",
                                "SELECT tank_id FROM tanks ORDER BY tank_id LIMIT 1"),
-    "meter readings of one nozzle": ("SELECT * FROM nozzle_readings WHERE nozzle_id = $1",
-                                     "SELECT nozzle_id FROM nozzle_readings ORDER BY nozzle_id LIMIT 1"),
-    "sales of one shift": ("SELECT count(*), sum(total_amount) FROM sales WHERE shift_id = $1",
-                           "SELECT shift_id FROM sales WHERE shift_id IS NOT NULL ORDER BY shift_id LIMIT 1"),
+    "dips of one tank": ("SELECT * FROM tank_readings WHERE tank_id = $1",
+                         "SELECT tank_id FROM tank_readings ORDER BY tank_id LIMIT 1"),
+    "AI decisions of one nozzle": ("SELECT * FROM pump_fills WHERE nozzle_id = $1",
+                                   "SELECT nozzle_id FROM pump_fills ORDER BY nozzle_id LIMIT 1"),
 }
 
 

@@ -1,10 +1,10 @@
 -- Demo data that fills every table, consistently, matching the app's
--- built-in demo: one owner with two stations and three staff, and for each
--- station a year of sales ending today with their payments, the deliveries
--- that refill the tanks each morning, the stock ledger behind both, the last
--- 30 days of shifts (cash counted, nozzle meters read at open and close),
--- evening tank dips, a stock adjustment, purchase orders, today's vehicle
--- log, maintenance tickets and audit-log entries.
+-- built-in demo: one owner with two stations, and for each station a year
+-- of sales ending today with their payments, the deliveries that refill the
+-- tanks each morning, the stock ledger behind both, evening tank dips, a
+-- stock adjustment, purchase orders, today's vehicle log, maintenance
+-- tickets and audit-log entries. (Staff and shifts are not part of the
+-- project; migration 008 removed their tables.)
 --
 --   Sign in as: owner@parco.example / demo1234
 --
@@ -15,8 +15,6 @@
 DO $$
 DECLARE
   v_owner     integer;
-  v_manager   integer;
-  v_attendant integer;
   v_station   integer;
   v_tank      integer;
   v_pump      integer;
@@ -38,15 +36,6 @@ BEGIN
   INSERT INTO users (username, password_hash, role, full_name, email)
   VALUES ('owner@parco.example', crypt('demo1234', gen_salt('bf')), 'owner', 'Demo Owner', 'owner@parco.example')
   RETURNING user_id INTO v_owner;
-
-  INSERT INTO employees (owner_id, full_name, position, phone, status, hire_date)
-  VALUES (v_owner, 'Bilal Ahmed', 'Manager', '0300-1234567', 'active', current_date - 900)
-  RETURNING employee_id INTO v_manager;    -- receives deliveries, records adjustments
-  INSERT INTO employees (owner_id, full_name, position, phone, status, hire_date)
-  VALUES (v_owner, 'Usman Tariq', 'Attendant', '0301-2345678', 'active', current_date - 400)
-  RETURNING employee_id INTO v_attendant;  -- works the shifts, rings up sales, dips tanks
-  INSERT INTO employees (owner_id, full_name, position, phone, status, hire_date)
-  VALUES (v_owner, 'Imran Shah', 'Cashier', '0302-3456789', 'on_leave', current_date - 200);
 
   -- scale: the second station sells half as much.
   FOR st IN
@@ -105,8 +94,8 @@ BEGIN
         CROSS JOIN nozzles n
         WHERE n.tank_id = v_tank
       )
-      INSERT INTO sales (station_id, nozzle_id, employee_id, liters, unit_price, total_amount, sale_time)
-      SELECT v_station, sale.nozzle_id, v_attendant, sale.liters, g.current_price,
+      INSERT INTO sales (station_id, nozzle_id, liters, unit_price, total_amount, sale_time)
+      SELECT v_station, sale.nozzle_id, sale.liters, g.current_price,
              round(sale.liters * g.current_price, 2), sale.sale_time
       FROM sale;
 
@@ -115,9 +104,9 @@ BEGIN
       -- today's refill is dated now: today's sales (all of them, capped at
       -- the current time above) have already happened, and without it the
       -- tank would be drained by two days' sales at once.
-      INSERT INTO deliveries (tank_id, received_by, supplier_name, liters_delivered, delivery_date,
+      INSERT INTO deliveries (tank_id, supplier_name, liters_delivered, delivery_date,
                               cost_per_liter, invoice_ref)
-      SELECT v_tank, v_manager, 'PARCO Depot, Mahmood Kot', day_sold.liters,
+      SELECT v_tank, 'PARCO Depot, Mahmood Kot', day_sold.liters,
              LEAST(day_sold.sale_day + interval '1 day 5 hours', localtimestamp),
              round((g.current_price * (0.89 + 0.02 * random()))::numeric, 2),
              'INV-' || v_tank || '-' || to_char(day_sold.sale_day + interval '1 day', 'YYYYMMDD')
@@ -159,8 +148,8 @@ BEGIN
 
       -- Ten days ago the Diesel dip showed a small evaporation loss.
       IF g.name = 'Diesel' THEN
-        INSERT INTO stock_adjustments (tank_id, adjusted_by, adjustment_liters, reason, adjusted_at)
-        VALUES (v_tank, v_manager, -12.50, 'Evaporation loss found at the evening dip',
+        INSERT INTO stock_adjustments (tank_id, adjustment_liters, reason, adjusted_at)
+        VALUES (v_tank, -12.50, 'Evaporation loss found at the evening dip',
                 date_trunc('day', localtimestamp) - interval '10 days' + interval '21 hours 30 minutes')
         RETURNING adjustment_id INTO v_adjust;
         INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id, recorded_at)
@@ -178,8 +167,8 @@ BEGIN
 
       -- Evening dips (21:00) for the last 30 days: what the ledger says the
       -- tank holds then, give or take 20 L of measuring error.
-      INSERT INTO tank_readings (tank_id, recorded_by, reading_liters, reading_time)
-      SELECT v_tank, v_attendant,
+      INSERT INTO tank_readings (tank_id, reading_liters, reading_time)
+      SELECT v_tank,
              GREATEST(round((25000 + COALESCE((SELECT sum(l.change_liters) FROM stock_ledger l
                                                 WHERE l.tank_id = v_tank AND l.recorded_at <= dip_day + interval '21 hours'), 0)
                              + (random() * 40 - 20))::numeric, 2), 0),
@@ -194,43 +183,6 @@ BEGIN
     SELECT s.sale_id, CASE WHEN s.sale_id % 5 = 0 THEN 'Card' ELSE 'Cash' END, s.total_amount, s.sale_time
     FROM sales s
     WHERE s.station_id = v_station;
-
-    -- The last 30 days' shifts (06:00-22:00), worked by the attendant. Today's
-    -- is still open; each closed shift's closing cash is its opening float
-    -- plus the cash taken.
-    INSERT INTO shifts (station_id, employee_id, shift_date, start_time, end_time, status, opening_cash)
-    SELECT v_station, v_attendant, shift_day::date,
-           LEAST(shift_day + interval '6 hours', localtimestamp),
-           CASE WHEN shift_day < date_trunc('day', localtimestamp) THEN shift_day + interval '22 hours' END,
-           CASE WHEN shift_day < date_trunc('day', localtimestamp) THEN 'closed' ELSE 'open' END,
-           5000
-    FROM generate_series(date_trunc('day', localtimestamp) - interval '29 days',
-                         date_trunc('day', localtimestamp), interval '1 day') AS shift_day;
-    UPDATE sales s
-    SET shift_id = sh.shift_id
-    FROM shifts sh
-    WHERE sh.station_id = v_station AND s.station_id = v_station
-      AND s.sale_time >= sh.start_time AND (sh.end_time IS NULL OR s.sale_time < sh.end_time);
-    UPDATE shifts sh
-    SET closing_cash = sh.opening_cash + COALESCE((
-          SELECT sum(p.amount) FROM payments p JOIN sales s ON s.sale_id = p.sale_id
-          WHERE s.shift_id = sh.shift_id AND p.payment_method = 'Cash'), 0)
-    WHERE sh.station_id = v_station AND sh.status = 'closed';
-
-    -- Each nozzle's meter at every shift's open and close (meters started
-    -- at 100,000 L a year ago). The open shift has no closing reading yet.
-    INSERT INTO nozzle_readings (shift_id, nozzle_id, opening_reading, closing_reading)
-    SELECT sh.shift_id, n.nozzle_id,
-           100000 + COALESCE((SELECT sum(s.liters) FROM sales s
-                              WHERE s.nozzle_id = n.nozzle_id AND s.sale_time < sh.start_time), 0),
-           CASE WHEN sh.status = 'closed' THEN
-             100000 + COALESCE((SELECT sum(s.liters) FROM sales s
-                                WHERE s.nozzle_id = n.nozzle_id AND s.sale_time < sh.end_time), 0)
-           END
-    FROM shifts sh
-    JOIN pumps p ON p.station_id = sh.station_id
-    JOIN nozzles n ON n.pump_id = p.pump_id
-    WHERE sh.station_id = v_station;
 
     -- Today's vehicle log: one entry per pump, well within today's sales.
     INSERT INTO vehicle_transactions
@@ -263,12 +215,7 @@ BEGIN
             localtimestamp - interval '20 days');
   END LOOP;
 
-  -- The audit trail for what the owner set up: staff hired, orders placed.
-  INSERT INTO audit_log (user_id, action, table_name, record_id, new_value, action_time)
-  SELECT v_owner, 'INSERT', 'employees', e.employee_id,
-         jsonb_build_object('full_name', e.full_name, 'position', e.position),
-         e.hire_date::timestamp + interval '10 hours'
-  FROM employees e WHERE e.owner_id = v_owner;
+  -- The audit trail for what the owner set up: orders placed.
   INSERT INTO audit_log (user_id, action, table_name, record_id, new_value, action_time)
   SELECT v_owner, 'INSERT', 'purchase_orders', po.purchase_order_id,
          jsonb_build_object('po_number', po.po_number, 'liters_ordered', po.liters_ordered, 'status', po.status),

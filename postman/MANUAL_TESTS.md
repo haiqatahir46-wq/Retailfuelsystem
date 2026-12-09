@@ -312,35 +312,9 @@ Or go to **Environments → PARCO Manual**, paste the value into the **Current v
   ```
 - ✔ `completed` entries have litres; `pending` ones have `null`.
 
-### 9. Staff
+### 9. Staff (removed)
 
-**Test 24: List staff**
-- `GET {{baseUrl}}/staff`, **Auth:** token
-- **Expect:** `200 OK`
-  ```json
-  [{"id":"27","name":"Bilal Ahmed","role":"Manager","phone":"0300-1234567","status":"active"},
-   {"id":"28","name":"Usman Tariq","role":"Attendant","phone":"0301-2345678","status":"active"},
-   {"id":"29","name":"Imran Shah","role":"Cashier","phone":"0302-3456789","status":"on_leave"}]
-  ```
-
-**Test 25: Add a staff member**
-- `POST {{baseUrl}}/staff`, **Auth:** token
-- **Body:**
-  ```json
-  {"name": "Ali Raza", "phone": "0303-4567890", "cnic": "35202-7654321-9"}
-  ```
-- **Expect:** `201 Created`
-  ```json
-  {"id":"30","name":"Ali Raza","role":"Attendant","phone":"0303-4567890","status":"active"}
-  ```
-- ✔ Run **Test 24** again: Ali Raza is now in the list.
-
-**Test 26: The same CNIC twice is refused**
-- Send **Test 25** again, without changing anything.
-- **Expect:** `409 Conflict`
-  ```json
-  {"error":"A staff member with this CNIC is already registered."}
-  ```
+Staff isn't part of the project (9 Dec 2026), so Tests 24–26 were removed. The other tests keep their numbers.
 
 ### 10. Adding and editing a station
 
@@ -572,7 +546,7 @@ The same station ID and password also sign **people** in to the app: on the logi
   ```json
   {"error":"Only the owner can do this. Sign in with the owner's email and password."}
   ```
-- ✔ The same `403` comes back for adding a station and for staff.
+- ✔ The same `403` comes back for adding a station.
 
 **Test 50: The station signs out**
 - `POST {{baseUrl}}/auth/logout`, **Auth:** station token
@@ -784,7 +758,7 @@ The app's **Logs** tab saves a vehicle log entry: which vehicle (Self or Carriag
 
 ## Part C: afterwards
 
-These tests add a 100 L order, the staff member *Ali Raza*, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password `Station-Test-2026`. You can change it any time from `C:\Flutter\parco_fuel_backend` with `.\.venv\Scripts\python.exe -m app.station_password 34`.
+These tests add a 100 L order, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password `Station-Test-2026`. You can change it any time from `C:\Flutter\parco_fuel_backend` with `.\.venv\Scripts\python.exe -m app.station_password 34`.
 
 To reset everything to fresh demo data, run this:
 
@@ -822,9 +796,6 @@ Your own Gmail account is not touched. Reloading changes the ids, so repeat Test
 | 21 | Place order | 201 | |
 | 22 | Order listed first | 200 | |
 | 23 | Vehicle log | 200 | |
-| 24 | List staff | 200 | |
-| 25 | Add staff | 201 | |
-| 26 | Same CNIC | 409 | |
 | 27 | Station without tank | 422 | |
 | 28 | Add station | 201 | |
 | 29 | Edit location | 200 | |
@@ -886,7 +857,7 @@ Your own Gmail account is not touched. Reloading changes the ids, so repeat Test
 | `401` *Please sign in.* | No token sent | Authorization tab: **Bearer Token**, `{{token}}`; check the `token` variable isn't empty |
 | `401` *Your session has expired…* | You logged out, or the token is old | Run Test 3 again and save the new token |
 | `404` *Station not found.* on a test that should work | `stationId` is old (ids change when demo data is reloaded) | Run Test 6 again and save new ids |
-| `409` on Test 25 or Test 30 the first time | You ran it before | Change the CNIC digits or the email number, or reset (Part C) |
+| `409` on Test 30 the first time | You ran it before | Change the email number, or reset (Part C) |
 | `429` on the first try of Test 32 | That email is still locked (15 minutes) | Use another email, e.g. `lockout-test2@example.com` |
 | `400` *The request body is not valid JSON.* | The body was sent as form-data, or has a typo (a missing quote or comma) | Body tab: **raw**, then **JSON**; paste the body exactly as shown |
 | `422` *"litres" must be a number.* or *"phone" is required.* | A field name is misspelled in the body (e.g. `liters` instead of `litres`) | Paste the body exactly as shown; field names are case-sensitive |

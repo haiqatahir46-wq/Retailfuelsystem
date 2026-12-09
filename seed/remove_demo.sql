@@ -23,14 +23,10 @@ BEGIN
     SELECT id FROM stations WHERE owner_id = v_owner;
   CREATE TEMP TABLE demo_tanks ON COMMIT DROP AS
     SELECT tank_id FROM tanks WHERE station_id IN (SELECT id FROM demo_stations);
-  CREATE TEMP TABLE demo_employees ON COMMIT DROP AS
-    SELECT employee_id FROM employees WHERE owner_id = v_owner;
 
   DELETE FROM payments WHERE sale_id IN (SELECT sale_id FROM sales WHERE station_id IN (SELECT id FROM demo_stations));
   DELETE FROM sales WHERE station_id IN (SELECT id FROM demo_stations);
   DELETE FROM vehicle_transactions WHERE station_id IN (SELECT id FROM demo_stations);
-  DELETE FROM nozzle_readings WHERE shift_id IN (SELECT shift_id FROM shifts WHERE station_id IN (SELECT id FROM demo_stations));
-  DELETE FROM shifts WHERE station_id IN (SELECT id FROM demo_stations) OR employee_id IN (SELECT employee_id FROM demo_employees);
   DELETE FROM stock_ledger WHERE tank_id IN (SELECT tank_id FROM demo_tanks);
   DELETE FROM tank_readings WHERE tank_id IN (SELECT tank_id FROM demo_tanks);
   DELETE FROM stock_adjustments WHERE tank_id IN (SELECT tank_id FROM demo_tanks);
@@ -40,7 +36,6 @@ BEGIN
   DELETE FROM pumps WHERE station_id IN (SELECT id FROM demo_stations);
   DELETE FROM tanks WHERE tank_id IN (SELECT tank_id FROM demo_tanks);
   DELETE FROM maintenance_tickets WHERE station_id IN (SELECT id FROM demo_stations);
-  DELETE FROM employees WHERE employee_id IN (SELECT employee_id FROM demo_employees);
   DELETE FROM stations WHERE id IN (SELECT id FROM demo_stations);
   DELETE FROM audit_log WHERE user_id = v_owner;
   DELETE FROM users WHERE user_id = v_owner;

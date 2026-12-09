@@ -20,7 +20,7 @@ readings for that station's nozzles only; its token opens no owner route.
 People sign in to the app with them at /auth/station-login: that session
 works like the owner's, but for that one station only (every other station
 answers 404), and the owner-only routes (adding or editing stations, the
-station password, staff) answer 403.
+station password) answer 403.
 
 When a fill ends, the device posts it to /nozzles/<id>/fills. It waits in
 Redis until the AI sales agent finds its product and decides whether it is
@@ -33,7 +33,6 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
-import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -354,10 +353,9 @@ async def login(request: Request) -> JSONResponse:
     if account is None:
         await _count_failure(redis, ip, failures_key)
         raise ApiError(401, "Wrong email or password.")
-    # Staff accounts share the users table but own no stations; the app is
-    # for owners until roles are built.
+    # Only owners use the app (other roles in the users table own no stations).
     if account.pop("role") != "owner":
-        raise ApiError(403, "This app is for station owners. Staff sign-in is coming later.")
+        raise ApiError(403, "This app is for station owners.")
     if account.pop("twoStep"):
         # The right password alone isn't enough: a ticket waits 5 minutes for
         # the code from the owner's phone (POST /auth/login/two-step). The
@@ -875,37 +873,3 @@ async def add_vehicle_log(request: Request, station_id: str, session: Session = 
         plate_number=optional_string(body, "plateNumber", max_length=20) or None,
     )
     return JSONResponse(entry, status_code=201)
-
-
-@app.get("/staff", tags=["Staff"])
-async def staff(request: Request, session: Session = Depends(signed_in_owner)) -> JSONResponse:
-    return JSONResponse(await _store(request).staff(session.owner_id))
-
-
-@app.post("/staff", tags=["Staff"], status_code=201)
-async def add_staff(request: Request, session: Session = Depends(signed_in_owner)) -> JSONResponse:
-    body = await _body(request)
-    email = optional_string(body, "email", max_length=254)
-    if email and not is_valid_email(email):
-        raise ApiError(422, "Enter a valid email address.")
-    role = optional_string(body, "role", max_length=50) or ""
-    cnic = optional_string(body, "cnic", max_length=20) or ""
-    if cnic:
-        # One spelling per person: "3520212345671" and "35202 1234567 1" are
-        # both stored as 35202-1234567-1, so CNIC-is-unique holds whichever
-        # way it was typed (the app's form accepts all three).
-        digits = re.sub(r"[\s-]", "", cnic)
-        if not (len(digits) == 13 and digits.isascii() and digits.isdecimal()):
-            raise ApiError(422, "Enter the 13-digit CNIC.")
-        cnic = f"{digits[:5]}-{digits[5:12]}-{digits[12]}"
-    member = await _store(request).add_staff(
-        owner_id=session.owner_id,
-        name=require_string(body, "name", max_length=100),
-        role=role or "Attendant",
-        phone=require_string(body, "phone", max_length=20),
-        cnic=cnic or None,
-        email=email or None,
-    )
-    if member is None:
-        raise ApiError(409, "You already have a staff member with this CNIC.")
-    return JSONResponse(member, status_code=201)

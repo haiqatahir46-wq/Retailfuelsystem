@@ -197,7 +197,6 @@ A station, tank or nozzle that isn't yours answers **404**, as if it didn't exis
 | `GET/POST /stations/<id>/purchase-orders` | List orders, or reorder `{tankId, litres, vehicle?}`. An order larger than the tank's room is refused (422). |
 | `GET /stations/<id>/vehicle-logs` | Today's vehicle log, newest first. |
 | `POST /stations/<id>/vehicle-logs` | The app's Logs tab, Save Log: `{vehicle: self\|carriage, fuelType, nozzleId, litres, status?, plateNumber?}`. The nozzle must be the station's and pump that fuel (404 / 422); the server works out `amount` = litres × the fuel's price. A completed entry needs litres above 0 and up to 50,000; a pending one may leave them out. |
-| `GET/POST /staff` | List staff, or add someone: `{name, phone, role?, cnic?, email?}`. A CNIC is stored as `35202-1234567-1` however it was typed (with or without dashes or spaces), so one person can't be added twice. Owner only. |
 
 ## What Redis holds
 
@@ -293,7 +292,7 @@ Claude saves an ordinary fill. It flags a fill that is far bigger than one vehic
 
 **What a saved sale writes, in one transaction:**
 
-- the `sales` row, under the station's open shift if there is one;
+- the `sales` row;
 - a `payments` row, marked Cash, because the pump can't know how the customer paid;
 - a `stock_ledger` row (−litres);
 - the lower tank level;
