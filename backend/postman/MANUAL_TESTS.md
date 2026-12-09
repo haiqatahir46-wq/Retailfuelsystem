@@ -1,13 +1,14 @@
 # Manual API tests in Postman
 
-64 tests you type in by hand, one request at a time. Every status code and error message below was checked against your server, using the Python backend:
+64 tests you type in by hand (Tests 24–26 were removed with staff), one request at a time. Every status code and error message below was checked against your server, using the Python backend:
 
 - Tests 1–34 on 3 November 2026;
 - the gas station device Tests 35–44 on 14 November 2026;
 - the station sign-in Tests 45–50 on 20 November 2026;
 - the AI sales agent Tests 51–55 on 24 November 2026 (with the agent's test mode, as no API key was set up);
 - the two-step login Tests 56–61 and the secure tunnel Test 62 on 27 November 2026;
-- the Logs tab's Save Log Tests 63–64 on 29 November 2026.
+- the Logs tab's Save Log Tests 63–64 on 29 November 2026;
+- the security Tests 65–67 on 9 December 2026.
 
 The numbers in the examples (litres, ids, tokens, PO numbers) **will be different for you**: the demo data has random daily sales, and ids change every time it is reloaded. What must match is the **status code**, the **error messages** and the **shape** of the reply.
 
@@ -754,11 +755,50 @@ The app's **Logs** tab saves a vehicle log entry: which vehicle (Self or Carriag
   ```
 - ✔ Another station's nozzle (Test 41's id) gives `404` *Nozzle not found.*, and `"litres": 0` gives `422` *"litres" must be more than 0.*
 
+### 20. Security for real owners
+
+From 9 December a stranger who knows an owner's email can't lock the owner out: 5 wrong passwords lock that email **only from the network they came from**. Through the secure tunnel the server learns the visitor's network from Cloudflare's `CF-Connecting-IP` header, and it believes that header only from this PC. So, from Postman on this PC, adding that header pretends a request came from another network.
+
+**Test 65: A short password is refused at sign-up**
+- `POST {{baseUrl}}/auth/signup`, **Auth:** none
+- **Body:**
+  ```json
+  {"email": "postman-short@example.com", "password": "short12", "stationName": "X", "stationCount": 1}
+  ```
+- **Expect:** `422 Unprocessable Entity`
+  ```json
+  {"error":"Password must be at least 8 characters."}
+  ```
+
+**Test 66: A stranger's wrong passwords don't lock you out**
+- `POST {{baseUrl}}/auth/login`, **Auth:** none
+- **Headers** tab: add `CF-Connecting-IP` with the value `203.0.113.5` (a "stranger's" network).
+- **Body**, a wrong password, sent **6 times**:
+  ```json
+  {"email": "postman-test1@example.com", "password": "wrong-pass"}
+  ```
+- **Expect:** `401` five times, then `429 Too Many Requests`
+  ```json
+  {"error":"Too many wrong passwords. Try again in 15 minutes."}
+  ```
+- Change the password to `test1234` and send again, still with the header: **`429`**. The stranger's network stays locked even with the right password.
+- Now **untick** the `CF-Connecting-IP` header (your own network) and send the right password again.
+- **Expect:** `200 OK` with a token (or, if two-step login is on for this account, a `ticket`). ✔ The owner still gets in from their own network.
+- The stranger's lock ends by itself after 15 minutes.
+
+**Test 67: Staff is gone**
+- `GET {{baseUrl}}/staff`, **Auth:** token
+- **Expect:** `404 Not Found`
+  ```json
+  {"error":"Not found."}
+  ```
+- ✔ Staff isn't part of the project any more (9 December).
+
 ---
 
 ## Part C: afterwards
 
-These tests add a 100 L order, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password `Station-Test-2026`. You can change it any time from `C:\Flutter\petrolpump_flutter\backend` with `.\.venv\Scripts\python.exe -m app.station_password 34`.
+These tests add a 100 L order, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password `Station-Test-2026`. You can change it any time from `C:\Flutter\petrolpump_flutter\backend` with `.\.venv\Scripts\python.exe -m app.station_password <station id>`.
 
 To reset everything to fresh demo data, run this:
 
@@ -834,6 +874,9 @@ Your own Gmail account is not touched. Reloading changes the ids, so repeat Test
 | 62 | Through the tunnel: health, agent route | 200, 404 | |
 | 63 | Save a log entry | 201 | |
 | 64 | Log: nozzle pumps another fuel | 422 | |
+| 65 | Short password at sign-up | 422 | |
+| 66 | Stranger's network locked, yours not | 401 x5, 429, 429, 200 | |
+| 67 | Staff is gone | 404 | |
 
 ## If something doesn't match
 
