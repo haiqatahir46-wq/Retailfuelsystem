@@ -27,7 +27,6 @@ void main() {
 
       expect(session.owner!.email, 'owner@parco.example');
       expect(session.stations.map((s) => s.name), contains('Amir Filling, Pattoki'));
-      expect(session.staff, isNotEmpty);
       final id = session.currentStationId!;
       expect(session.hasDataFor(id), isTrue, reason: session.loadErrorFor(id));
 
@@ -77,7 +76,6 @@ void main() {
       expect(session.isStationSignIn, isTrue);
       expect(session.stations.map((s) => s.id), [stationId]);
       expect(session.owner!.email, isEmpty);
-      expect(session.staff, isEmpty);
       expect(session.hasDataFor(stationId), isTrue, reason: session.loadErrorFor(stationId));
       expect(session.tanksFor(stationId).map((t) => t.fuelName), ['Petrol', 'Diesel', 'Hi-Octane']);
       expect(session.nozzlesFor(stationId), isNotEmpty);

@@ -4,7 +4,6 @@ import 'package:http/testing.dart';
 import 'package:petrolpump_flutter/models/log_entry.dart';
 import 'package:petrolpump_flutter/models/nozzle.dart';
 import 'package:petrolpump_flutter/models/sales.dart';
-import 'package:petrolpump_flutter/models/staff.dart';
 import 'package:petrolpump_flutter/models/station.dart';
 import 'package:petrolpump_flutter/models/tank_stock.dart';
 import 'package:petrolpump_flutter/services/api_client.dart';
@@ -21,7 +20,7 @@ void main() {
       expect(owner!.name, 'Demo Owner');
       expect(owner.email, 'owner@parco.example');
       expect(api.isSignedIn, isTrue);
-      expect(await api.staff(), hasLength(2)); // the fake server refuses requests without the token
+      expect(await api.stations(), hasLength(1)); // the fake server refuses requests without the token
     });
 
     test("the server's error sentence becomes the message", () async {
@@ -75,7 +74,6 @@ void main() {
       expect(log.litres, isNull);
       expect(log.status, LogStatus.pending);
 
-      expect((await api.staff()).last.status, StaffStatus.onLeave);
       expect((await api.purchaseOrders('3')).single.status, PurchaseOrderStatus.pending);
       final weekly = await api.sales('3', SalesReportPeriod.weekly);
       expect(weekly, hasLength(7));
@@ -94,7 +92,7 @@ void main() {
   });
 
   group('AppSession with the server', () {
-    test('signIn loads the stations, staff and the first station\'s data', () async {
+    test('signIn loads the stations and the first station\'s data', () async {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
       expect(session.usesServer, isTrue);
@@ -102,7 +100,6 @@ void main() {
 
       expect(session.owner!.name, 'Demo Owner');
       expect(session.currentStation!.name, 'Amir Filling, Pattoki');
-      expect(session.staff, hasLength(2));
       expect(session.hasDataFor('3'), isTrue);
       expect(session.tanksFor('3').single.currentVolume, 7000);
       expect(session.nozzlesFor('3').single.litres, 42.5);
@@ -124,20 +121,18 @@ void main() {
       session.dispose();
     });
 
-    test("signInStation opens that one station, without the owner's staff or email", () async {
+    test("signInStation opens that one station, without the owner's email", () async {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
       // Typed with Urdu digits: sent to the server as plain "3".
       await session.signInStation(stationId: ' ۳ ', password: 'Station-Pass-3');
 
       expect(server.requests.first, 'POST /auth/station-login');
-      expect(server.requests, isNot(contains('GET /staff'))); // the server would refuse it (403)
       expect(session.isStationSignIn, isTrue);
       expect(session.owner!.name, 'Demo Owner');
       expect(session.owner!.email, isEmpty);
       expect(session.stations.map((s) => s.id), ['3']);
       expect(session.currentStationId, '3');
-      expect(session.staff, isEmpty);
       expect(session.hasDataFor('3'), isTrue);
       expect(session.tanksFor('3').single.currentVolume, 7000);
 
@@ -146,7 +141,6 @@ void main() {
       expect(session.isStationSignIn, isFalse);
       await session.signIn(email: 'owner@parco.example', password: 'demo1234');
       expect(session.isStationSignIn, isFalse);
-      expect(session.staff, hasLength(2));
       session.dispose();
     });
 
@@ -244,7 +238,7 @@ void main() {
       expect(owner.name, 'Demo Owner');
       expect(api.isSignedIn, isTrue);
       expect(api.awaitingTwoStepCode, isFalse);
-      expect(await api.staff(), hasLength(2));
+      expect(await api.stations(), hasLength(1));
       expect(server.requests.where((r) => r == 'POST /auth/login/two-step'), hasLength(2));
     });
 
@@ -309,7 +303,6 @@ void main() {
       expect(session.isSignedIn, isTrue);
       expect(session.awaitingTwoStepCode, isFalse);
       expect(session.currentStation!.name, 'Amir Filling, Pattoki');
-      expect(session.staff, hasLength(2));
       expect(session.hasDataFor('3'), isTrue);
       session.dispose();
     });

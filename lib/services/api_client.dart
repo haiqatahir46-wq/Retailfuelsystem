@@ -9,7 +9,6 @@ import '../models/log_entry.dart';
 import '../models/nozzle.dart';
 import '../models/owner.dart';
 import '../models/sales.dart';
-import '../models/staff.dart';
 import '../models/station.dart';
 import '../models/tank_stock.dart';
 
@@ -218,7 +217,6 @@ class ApiClient {
 
   Future<List<ApiStation>> stations() async => _list(await _send('GET', '/stations')).map(_station).toList();
 
-  Future<List<StaffMember>> staff() async => _list(await _send('GET', '/staff')).map(_staffMember).toList();
 
   Future<List<PeriodSales>> sales(String stationId, SalesReportPeriod period) async {
     final rows = _list(await _send('GET', '/stations/${_path(stationId)}/sales?period=${period.name}'));
@@ -267,22 +265,6 @@ class ApiClient {
 
   Future<ApiStation> updateStationLocation(String stationId, String location) async =>
       _station(await _send('PATCH', '/stations/${_path(stationId)}', body: {'location': location}));
-
-  /// Adds a staff member; [cnic] and [email] are sent only when given.
-  Future<StaffMember> addStaff({
-    required String name,
-    required String role,
-    required String phone,
-    String cnic = '',
-    String email = '',
-  }) async =>
-      _staffMember(await _send('POST', '/staff', body: {
-        'name': name,
-        'role': role,
-        'phone': phone,
-        if (cnic.isNotEmpty) 'cnic': cnic,
-        if (email.isNotEmpty) 'email': email,
-      }));
 
   /// The Logs tab's Save Log. The server checks that the nozzle is the
   /// station's and pumps that fuel, and works out the amount itself.
@@ -464,17 +446,6 @@ class ApiClient {
       fuelType: _string(m['fuelType']),
       litres: _numberOrNull(m['litres']),
       status: m['status'] == 'completed' ? LogStatus.completed : LogStatus.pending,
-    );
-  }
-
-  static StaffMember _staffMember(Object? json) {
-    final m = _map(json);
-    return StaffMember(
-      id: _string(m['id']),
-      name: _string(m['name']),
-      role: _string(m['role']),
-      phone: m['phone'] is String ? m['phone'] as String : '',
-      status: m['status'] == 'on_leave' ? StaffStatus.onLeave : StaffStatus.active,
     );
   }
 }

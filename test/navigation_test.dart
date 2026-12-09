@@ -8,8 +8,6 @@ import 'package:petrolpump_flutter/screens/help_center_screen.dart';
 import 'package:petrolpump_flutter/screens/login_screen.dart';
 import 'package:petrolpump_flutter/screens/profile_screen.dart';
 import 'package:petrolpump_flutter/screens/settings_screen.dart';
-import 'package:petrolpump_flutter/screens/staff_form_screen.dart';
-import 'package:petrolpump_flutter/screens/staff_management_screen.dart';
 import 'package:petrolpump_flutter/screens/threshold_screen.dart';
 import 'package:petrolpump_flutter/state/app_session.dart';
 import 'package:petrolpump_flutter/widgets/app_text_field.dart';
@@ -133,7 +131,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.arrow_back));
     await tester.pumpAndSettle();
 
-    // Profile: no Staff Management (staff is the owner's).
+    // Profile: no Staff Management (staff isn't part of the app).
     await _goToTab(tester, 'Dashboard');
     await tester.tap(find.byTooltip('Profile'));
     await tester.pumpAndSettle();
@@ -362,26 +360,6 @@ void main() {
     expect(find.byType(ProfileScreen), findsNothing);
     expect(find.byType(MainTabsFlow), findsOneWidget);
     expect(find.text('Recent Purchased Orders'), findsOneWidget);
-  });
-
-  testWidgets('a double tap on Add Staff opens one form, not two', (tester) async {
-    await _openTabs(tester, session);
-    await tester.tap(find.byTooltip('Profile'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Staff Management'));
-    await tester.pumpAndSettle();
-    expect(find.byType(StaffManagementScreen), findsOneWidget);
-
-    // Both taps land before a frame: the second finds Staff no longer the
-    // top route (isTopRoute) and does nothing.
-    await tester.tap(find.text('+ Add Staff'));
-    await tester.tap(find.text('+ Add Staff'));
-    await tester.pumpAndSettle();
-    expect(find.byType(StaffFormScreen, skipOffstage: false), findsOneWidget);
-
-    await tester.tap(find.byIcon(Icons.arrow_back));
-    await tester.pumpAndSettle();
-    expect(find.byType(StaffManagementScreen), findsOneWidget);
   });
 
   testWidgets('logging out from the drawer clears the session and lands on Login', (tester) async {

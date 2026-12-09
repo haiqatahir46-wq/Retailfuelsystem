@@ -6,13 +6,12 @@ import '../state/app_session.dart';
 import '../theme/app_colors.dart';
 import 'login_flow.dart';
 import 'route_guard.dart';
-import 'staff_flow.dart';
 import 'two_step_settings_flow.dart';
 
 /// Opened from the Dashboard/Nozzles profile avatar or the drawer (on
 /// Dashboard and Stock). Shows the
 /// signed-in owner and current station from the session, owns the Account
-/// Details / Staff / Help & Support drill-downs, and pops its own
+/// Details / Help & Support drill-downs, and pops its own
 /// bottom-nav taps back up to MainTabsFlow rather than pushing a second
 /// copy of the main tabs.
 class ProfileFlow extends StatelessWidget {
@@ -43,15 +42,6 @@ class ProfileFlow extends StatelessWidget {
       // (AccountDetailsScreen is ready for when it can.)
       onEditProfile: null,
       onAccountDetailsTap: null,
-      // Staff is the owner's list: hidden from a station sign-in.
-      onStaffManagementTap: session.isStationSignIn
-          ? null
-          : () {
-              if (!isTopRoute(context)) return;
-              Navigator.of(context).push(
-                MaterialPageRoute(builder: (context) => const StaffFlow()),
-              );
-            },
       // The owner's own sign-in, with the server: hidden from a station
       // sign-in and on demo data.
       onTwoStepTap: session.isStationSignIn || !session.usesServer

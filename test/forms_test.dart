@@ -8,7 +8,6 @@ import 'package:petrolpump_flutter/screens/create_reorder_screen.dart';
 import 'package:petrolpump_flutter/screens/login_screen.dart';
 import 'package:petrolpump_flutter/screens/logs_screen.dart';
 import 'package:petrolpump_flutter/screens/signup_screen.dart';
-import 'package:petrolpump_flutter/screens/staff_form_screen.dart';
 import 'package:petrolpump_flutter/screens/threshold_screen.dart';
 import 'package:petrolpump_flutter/widgets/app_text_field.dart';
 
@@ -307,58 +306,6 @@ void main() {
       await submitCount(tester, '1');
       expect(find.text('Use at least 8 characters'), findsOneWidget);
       expect(counts, isEmpty);
-    });
-  });
-
-  group('Staff form', () {
-    late List<StaffFormValues> saved;
-    setUp(() => saved = []);
-
-    Future<void> save(WidgetTester tester) async {
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-    }
-
-    testWidgets('an empty form saves nothing: the name and contact number are required', (tester) async {
-      await _pump(tester, StaffFormScreen(stationName: 'Test', onSave: saved.add));
-      await save(tester);
-      expect(find.text('Enter their full name'), findsOneWidget);
-      expect(find.text('This field is required'), findsOneWidget); // contact number
-      expect(saved, isEmpty);
-    });
-
-    testWidgets('a bad CNIC is flagged', (tester) async {
-      await _pump(tester, StaffFormScreen(stationName: 'Test', onSave: saved.add));
-      await tester.enterText(_field('Full Name'), 'Ali Raza');
-      await tester.enterText(_field('Contact Number'), '0300-1234567');
-      for (final bad in ['12345', '35202-1234567-12', '3520A-1234567-1']) {
-        await tester.enterText(_field('CNIC'), bad);
-        await save(tester);
-        expect(find.text('Enter the 13-digit CNIC'), findsOneWidget, reason: bad);
-      }
-      expect(saved, isEmpty);
-
-      await tester.enterText(_field('CNIC'), '35202 1234567 1');
-      await save(tester);
-      expect(saved.single.fullName, 'Ali Raza');
-    });
-
-    testWidgets('a bad phone number is flagged; spaces, brackets and 0092 are fine', (tester) async {
-      await _pump(tester, StaffFormScreen(stationName: 'Test', onSave: saved.add));
-      await tester.enterText(_field('Full Name'), 'Ali Raza');
-      for (final bad in ['12345', '0300-12345ab', '+92', '123456789012345']) {
-        await tester.enterText(_field('Contact Number'), bad);
-        await save(tester);
-        expect(find.text('Enter a valid phone number'), findsOneWidget, reason: bad);
-      }
-      expect(saved, isEmpty);
-
-      for (final good in ['0092 300 1234567', '(042) 3576 1234']) {
-        await tester.enterText(_field('Contact Number'), good);
-        await save(tester);
-        expect(find.text('Enter a valid phone number'), findsNothing, reason: good);
-      }
-      expect(saved.map((v) => v.contactNumber), ['0092 300 1234567', '(042) 3576 1234']);
     });
   });
 

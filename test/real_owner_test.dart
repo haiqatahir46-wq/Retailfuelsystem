@@ -163,7 +163,6 @@ void main() {
       expect(next.isSignedIn, isTrue);
       expect(next.owner!.name, 'Demo Owner');
       expect(next.isStationSignIn, isFalse);
-      expect(next.staff, hasLength(2));
       expect(next.hasDataFor('3'), isTrue);
       expect(next.keepSignedIn, isTrue);
       expect(server.requests.where((r) => r == 'POST /auth/login'), hasLength(1)); // no password the second time
@@ -191,7 +190,6 @@ void main() {
       expect(await next.resumeSavedSession(), isTrue);
       expect(next.isStationSignIn, isTrue);
       expect(next.stations.map((s) => s.id), ['3']);
-      expect(next.staff, isEmpty);
     });
 
     test('with two-step login, the code is asked once, then the sign-in is kept', () async {

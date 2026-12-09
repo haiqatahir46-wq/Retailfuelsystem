@@ -1,4 +1,3 @@
-import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petrolpump_flutter/models/delivery_vehicle.dart';
@@ -55,7 +54,6 @@ void main() {
       expect(made.difference(DateTime(now.year, now.month, now.day)).inDays.abs(), lessThanOrEqualTo(1));
       expect(session.stations.map((s) => s.name), ['Live Test Station', 'Station 2']);
       expect(session.stations.last.status, StationStatus.pending);
-      expect(session.staff, isEmpty);
       final first = session.currentStationId!;
       expect(session.hasDataFor(first), isTrue, reason: session.loadErrorFor(first));
       expect(session.tanksFor(first), isEmpty); // no tanks until set up
@@ -128,28 +126,6 @@ void main() {
         _refusedWith(equals('That nozzle pumps Petrol, not Diesel.'), status: 422),
       );
 
-      // Staff: the CNIC and email go too; the same CNIC typed another way is the same person.
-      final digits = List.generate(12, (_) => Random.secure().nextInt(10)).join();
-      final cnic = '9$digits';
-      final member = (await session.addStaff(
-        name: 'Live Tester',
-        role: 'Attendant',
-        phone: '0300 1234567',
-        cnic: cnic,
-        email: 'live-staff@example.com',
-      ))!;
-      expect(member.name, 'Live Tester');
-      expect(session.staff.map((s) => s.name), ['Live Tester']);
-      await expectLater(
-        session.addStaff(
-          name: 'Someone Else',
-          role: 'Attendant',
-          phone: '0300 7654321',
-          cnic: '${cnic.substring(0, 5)}-${cnic.substring(5, 12)}-${cnic.substring(12)}',
-        ),
-        _refusedWith(equals('You already have a staff member with this CNIC.'), status: 409),
-      );
-
       // Profile -> Two-step login: off, and set-up gives the authenticator's link.
       expect(await session.twoStepEnabled(), isFalse);
       final setup = await session.startTwoStepSetup();
@@ -167,7 +143,6 @@ void main() {
           _refusedWith(equals('Wrong email or password.'), status: 401));
       await session.signIn(email: _email.toUpperCase(), password: _password); // any capitals
       expect(session.stations, hasLength(3));
-      expect(session.staff.map((s) => s.name), ['Live Tester']);
       session.selectStation(added.id);
       await _waitForLoad(session, added.id);
       expect(session.stationById(added.id)!.location, 'Model Town, Lahore, Pakistan');

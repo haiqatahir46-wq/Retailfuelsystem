@@ -5,7 +5,6 @@ import '../data/demo_logs.dart' as demo;
 import '../data/demo_nozzles.dart' as demo;
 import '../data/demo_owner.dart';
 import '../data/demo_sales.dart' as demo;
-import '../data/demo_staff.dart';
 import '../data/demo_stations.dart';
 import '../data/demo_tanks.dart' as demo;
 import '../models/delivery_vehicle.dart';
@@ -13,7 +12,6 @@ import '../models/log_entry.dart';
 import '../models/nozzle.dart';
 import '../models/owner.dart';
 import '../models/sales.dart';
-import '../models/staff.dart';
 import '../models/station.dart';
 import '../models/tank_stock.dart';
 import '../services/api_client.dart';
@@ -23,7 +21,7 @@ import '../utils/validators.dart';
 import 'ids.dart';
 
 /// Everything the signed-in owner sees and changes: who they are, their
-/// stations and which one is current, their staff, and each station's
+/// stations and which one is current, and each station's
 /// tanks, nozzles, sales, purchase orders and vehicle log.
 ///
 /// It runs in one of two modes, fixed when it's created:
@@ -180,7 +178,6 @@ class AppSession extends ChangeNotifier {
   Owner? _owner;
   List<Station> _stations = const [];
   String? _currentStationId;
-  List<StaffMember> _staff = const [];
   bool _stationSignIn = false;
 
   // Demo mode: what was changed this app run.
@@ -204,12 +201,11 @@ class AppSession extends ChangeNotifier {
   List<Station> get stations => _stations;
   String? get currentStationId => _currentStationId;
   Station? get currentStation => _currentStationId == null ? null : stationById(_currentStationId!);
-  List<StaffMember> get staff => _staff;
 
   /// Whether this session signed in with a station's own ID and password
   /// ([signInStation]) rather than the owner's email. It then has that one
   /// station only, and the owner-only parts of the app (adding or editing
-  /// stations, staff) are hidden; the server refuses them too.
+  /// stations) are hidden; the server refuses them too.
   bool get isStationSignIn => _stationSignIn;
 
   /// One of the owner's stations, or null if they have no station [id].
@@ -233,7 +229,7 @@ class AppSession extends ChangeNotifier {
   // ---- Signing in and out ----
 
   /// Signs in. With the server, [email] and [password] are checked against
-  /// the users table, then the owner's stations, staff and the first
+  /// the users table, then the owner's stations and the first
   /// station's data are loaded; a wrong password, a locked account or an
   /// unreachable server throws [ApiException]. An owner with two-step login
   /// on isn't signed in yet when this returns: [awaitingTwoStepCode] is then
@@ -332,8 +328,8 @@ class AppSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Signs in as the demo owner with the demo stations (station-1 current)
-  /// and demo staff, without any server.
+  /// Signs in as the demo owner with the demo stations (station-1 current),
+  /// without any server.
   ///
   /// [email] is whatever was typed in Login's "Email / Username" field. It
   /// becomes the owner's email only when it IS a valid email address
@@ -347,14 +343,13 @@ class AppSession extends ChangeNotifier {
     _owner = Owner(name: demoOwner.name, email: isValidEmail(typed) ? typed : demoOwner.email);
     _stations = demoStations;
     _currentStationId = demoStations.first.id;
-    _staff = List.unmodifiable(demoStaffMembers);
     notifyListeners();
   }
 
   /// Creates a new account from the signup form and signs in to it. The
   /// first station is named [stationName] and is current; the rest of
   /// [stationCount] (clamped to 1..Station.maxSignupStations) are pending
-  /// "Station N"s. Staff starts empty.
+  /// "Station N"s.
   ///
   /// With the server, [usernameOrEmail] must be an email address (the
   /// account signs in with it) and the server creates the owner and the
@@ -390,28 +385,20 @@ class AppSession extends ChangeNotifier {
     unawaited(_keepOrForget(api));
   }
 
-  /// Loads a freshly signed-in owner's stations and staff, then the first
-  /// station's data. A [stationSignIn] gets its one station from the server
-  /// and no staff (that list is the owner's). If anything fails the session
+  /// Loads a freshly signed-in owner's stations, then the first station's
+  /// data. A [stationSignIn] gets its one station from the server. If
+  /// anything fails the session
   /// is signed out again and the error is passed on, so no half-loaded
   /// account is left behind.
   Future<void> _startServerSession(ApiClient api, Owner owner, {bool stationSignIn = false}) async {
     _clear();
     final generation = _generation;
     try {
-      // eagerError: the first failure is passed on as it is (an ApiException
-      // with its message), not wrapped.
-      final results = await Future.wait<Object>([
-        api.stations(),
-        if (!stationSignIn) api.staff(),
-      ], eagerError: true);
-      final stations = results[0] as List<ApiStation>;
-      final staff = stationSignIn ? const <StaffMember>[] : results[1] as List<StaffMember>;
+      final stations = await api.stations();
       if (generation != _generation) return;
       _owner = owner;
       _stationSignIn = stationSignIn;
       _stations = List.unmodifiable([for (final s in stations) s.station]);
-      _staff = List.unmodifiable(staff);
       for (final s in stations) {
         _server[s.station.id] = _StationData(tanks: s.tanks, pending: s.pendingLitres, nozzles: s.station.nozzles);
       }
@@ -454,7 +441,6 @@ class AppSession extends ChangeNotifier {
     _owner = null;
     _stations = const [];
     _currentStationId = null;
-    _staff = const [];
     _stationSignIn = false;
     _thresholdOverrides = const {};
     _placedOrders = const {};
@@ -619,38 +605,6 @@ class AppSession extends ChangeNotifier {
     _currentStationId = stationId;
     notifyListeners();
     if (usesServer) unawaited(_loadStation(stationId, quiet: hasDataFor(stationId)));
-  }
-
-  // ---- Staff ----
-
-  /// Adds a staff member and returns them (null if the owner signed out
-  /// meanwhile). With the server, a [cnic] or [email] typed on the form is
-  /// saved too (the CNIC as 35202-1234567-1, see cleanCnic), and a CNIC
-  /// already registered is refused (ApiException); the demo data keeps
-  /// neither.
-  Future<StaffMember?> addStaff({
-    required String name,
-    required String role,
-    required String phone,
-    String cnic = '',
-    String email = '',
-  }) async {
-    final api = _api;
-    final generation = _generation;
-    final typedPhone = normaliseDigits(phone.trim());
-    final member = api == null
-        ? StaffMember(id: newId('staff'), name: name.trim(), role: role, phone: typedPhone)
-        : await api.addStaff(
-            name: name.trim(),
-            role: role,
-            phone: typedPhone,
-            cnic: cleanCnic(cnic),
-            email: email.trim(),
-          );
-    if (generation != _generation) return null;
-    _staff = List.unmodifiable([..._staff, member]);
-    notifyListeners();
-    return member;
   }
 
   // ---- Vehicle log ----
@@ -888,7 +842,7 @@ class _StationData {
 }
 
 /// Puts an [AppSession] above the whole app. MyApp places it ABOVE
-/// MaterialApp, so routes pushed through the Navigator (Profile, Staff,
+/// MaterialApp, so routes pushed through the Navigator (Profile,
 /// Threshold, Select Station...) can reach it too: they are not
 /// descendants of MainTabsFlow.
 class AppSessionScope extends InheritedNotifier<AppSession> {

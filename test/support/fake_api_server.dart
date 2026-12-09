@@ -61,7 +61,6 @@ class FakeApiServer {
     {'id': '9', 'vehicle': 'carriage', 'fuelType': 'Diesel', 'litres': null, 'status': 'pending'},
   ];
   Map<String, Object?>? lastLogBody;
-  Map<String, Object?>? lastStaffBody;
 
   /// Set to make Save Log refuse with this message (422).
   String? refuseLogWith;
@@ -175,27 +174,9 @@ class FakeApiServer {
       twoStep = false;
       return json({'twoStep': false});
     }
-    // As the real server: the owner's account-wide routes refuse a station sign-in.
-    if (token == 'station-token' && path == '/staff') {
-      return json({'error': "Only the owner can do this. Sign in with the owner's email and password."}, 403);
-    }
     if (path == '/stations') {
       return json([
         {'id': '3', 'name': 'Amir Filling, Pattoki', 'location': 'Pattoki, Punjab', 'status': 'active', 'tanks': [_tank], 'nozzles': [_nozzle]},
-      ]);
-    }
-    if (path == '/staff' && request.method == 'POST') {
-      final sent = body();
-      lastStaffBody = sent;
-      if (sent['cnic'] == '35202-1111111-1') {
-        return json({'error': 'You already have a staff member with this CNIC.'}, 409);
-      }
-      return json({'id': '8', 'name': sent['name'], 'role': sent['role'], 'phone': sent['phone'], 'status': 'active'}, 201);
-    }
-    if (path == '/staff') {
-      return json([
-        {'id': '1', 'name': 'Bilal Ahmed', 'role': 'Manager', 'phone': '0300-1234567', 'status': 'active'},
-        {'id': '3', 'name': 'Imran Shah', 'role': 'Cashier', 'phone': '0302-3456789', 'status': 'on_leave'},
       ]);
     }
     if (failStationData && path.startsWith('/stations/3/')) {

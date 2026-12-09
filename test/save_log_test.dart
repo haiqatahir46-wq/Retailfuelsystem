@@ -9,9 +9,9 @@ import 'package:petrolpump_flutter/widgets/app_text_field.dart';
 
 import 'support/fake_api_server.dart';
 
-/// The Logs tab's Save Log and the staff form's CNIC and email, which the
-/// app now sends to the server (`POST /stations/{id}/vehicle-logs`, `POST
-/// /staff`): against the fake server, and on the demo data.
+/// The Logs tab's Save Log, which the app sends to the server (`POST
+/// /stations/{id}/vehicle-logs`): against the fake server, and on the demo
+/// data.
 
 const _petrolLog = NewVehicleLog(
   vehicle: DeliveryVehicle.self,
@@ -204,49 +204,6 @@ void main() {
       session.signOut();
       await tester.pumpWidget(const SizedBox());
       await tester.pump();
-    });
-  });
-
-  group('Staff with the server', () {
-    test('the CNIC and email typed on the form are sent, the CNIC in its usual form', () async {
-      final server = FakeApiServer();
-      final session = AppSession(api: server.api());
-      addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
-
-      await session.addStaff(
-        name: ' Ali Raza ',
-        role: 'Attendant',
-        phone: '۰۳۰۳-4567890', // Urdu digits: sent as plain ones
-        cnic: '3520276543219',
-        email: ' ali@example.com ',
-      );
-      expect(server.lastStaffBody, {
-        'name': 'Ali Raza',
-        'role': 'Attendant',
-        'phone': '0303-4567890',
-        'cnic': '35202-7654321-9',
-        'email': 'ali@example.com',
-      });
-      expect(session.staff.last.name, 'Ali Raza');
-
-      // Left blank on the form: not sent at all.
-      await session.addStaff(name: 'Bilal', role: 'Attendant', phone: '0300-1111111');
-      expect(server.lastStaffBody!.keys, unorderedEquals(['name', 'role', 'phone']));
-    });
-
-    test('a CNIC already registered is refused with the server\'s message', () async {
-      final server = FakeApiServer();
-      final session = AppSession(api: server.api());
-      addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
-      final before = session.staff.length;
-      await expectLater(
-        session.addStaff(name: 'X', role: 'Attendant', phone: '0300-1111111', cnic: '35202 1111111 1'),
-        throwsA(isA<ApiException>()
-            .having((e) => e.message, 'message', 'You already have a staff member with this CNIC.')),
-      );
-      expect(session.staff, hasLength(before));
     });
   });
 }
