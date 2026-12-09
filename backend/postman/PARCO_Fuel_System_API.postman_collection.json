@@ -1545,7 +1545,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
-                  "pm.test(\"Error says: at least 6 characters\", () => pm.expect(pm.response.json().error).to.include(\"at least 6 characters\"));"
+                  "pm.test(\"Error says: at least 8 characters\", () => pm.expect(pm.response.json().error).to.include(\"at least 8 characters\"));"
                 ]
               }
             }
