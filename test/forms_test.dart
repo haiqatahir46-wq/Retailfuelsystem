@@ -303,9 +303,9 @@ void main() {
 
     testWidgets('a short password is rejected', (tester) async {
       await fillAllButCount(tester);
-      await tester.enterText(_field('Password'), '12345');
+      await tester.enterText(_field('Password'), '1234567');
       await submitCount(tester, '1');
-      expect(find.text('Use at least 6 characters'), findsOneWidget);
+      expect(find.text('Use at least 8 characters'), findsOneWidget);
       expect(counts, isEmpty);
     });
   });

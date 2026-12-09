@@ -244,7 +244,7 @@ void main() {
       await expectLater(
         session.addStaff(name: 'X', role: 'Attendant', phone: '0300-1111111', cnic: '35202 1111111 1'),
         throwsA(isA<ApiException>()
-            .having((e) => e.message, 'message', 'A staff member with this CNIC is already registered.')),
+            .having((e) => e.message, 'message', 'You already have a staff member with this CNIC.')),
       );
       expect(session.staff, hasLength(before));
     });

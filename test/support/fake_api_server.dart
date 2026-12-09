@@ -188,7 +188,7 @@ class FakeApiServer {
       final sent = body();
       lastStaffBody = sent;
       if (sent['cnic'] == '35202-1111111-1') {
-        return json({'error': 'A staff member with this CNIC is already registered.'}, 409);
+        return json({'error': 'You already have a staff member with this CNIC.'}, 409);
       }
       return json({'id': '8', 'name': sent['name'], 'role': sent['role'], 'phone': sent['phone'], 'status': 'active'}, 201);
     }

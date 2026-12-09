@@ -147,7 +147,7 @@ void main() {
           phone: '0300 7654321',
           cnic: '${cnic.substring(0, 5)}-${cnic.substring(5, 12)}-${cnic.substring(12)}',
         ),
-        _refusedWith(equals('A staff member with this CNIC is already registered.'), status: 409),
+        _refusedWith(equals('You already have a staff member with this CNIC.'), status: 409),
       );
 
       // Profile -> Two-step login: off, and set-up gives the authenticator's link.

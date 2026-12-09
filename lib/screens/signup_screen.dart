@@ -193,7 +193,8 @@ class _SignupScreenState extends State<SignupScreen> {
                         controller: _passwordController,
                         obscureText: _obscurePassword,
                         textInputAction: TextInputAction.next,
-                        validator: Validators.minLength(6, message: 'Use at least 6 characters'),
+                        // The server refuses shorter (MIN_PASSWORD_LENGTH in app/calculations.py).
+                        validator: Validators.minLength(8, message: 'Use at least 8 characters'),
                         suffixIcon: IconButton(
                           icon: Icon(
                             _obscurePassword
