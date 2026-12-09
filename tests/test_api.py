@@ -453,7 +453,7 @@ def test_five_wrong_passwords_lock_the_email_for_15_minutes(api):
     for _ in range(5):
         r = api.client.post("/auth/login", json={"email": "owner@example.com", "password": "wrong"})
         assert _error(r) == (401, "Wrong email or password.")
-    assert api.redis.ttl["login-fail:owner@example.com"] == 15 * 60
+    assert api.redis.ttl["login-fail:owner@example.com:testclient"] == 15 * 60
     # Even the right password is refused while it lasts, whatever the case.
     r = api.client.post("/auth/login", json={"email": "OWNER@example.com", "password": "secret1"})
     assert _error(r) == (429, "Too many wrong passwords. Try again in 15 minutes.")
@@ -461,9 +461,51 @@ def test_five_wrong_passwords_lock_the_email_for_15_minutes(api):
 
 def test_a_successful_login_clears_the_failures(api):
     api.client.post("/auth/login", json={"email": "owner@example.com", "password": "wrong"})
-    assert "login-fail:owner@example.com" in api.redis.data
+    assert "login-fail:owner@example.com:testclient" in api.redis.data
     api.client.post("/auth/login", json={"email": "owner@example.com", "password": "secret1"})
-    assert "login-fail:owner@example.com" not in api.redis.data
+    assert "login-fail:owner@example.com:testclient" not in api.redis.data
+
+
+def _from(address: str) -> TestClient:
+    """A client whose requests come from [address]."""
+    return TestClient(app, client=(address, 50000))
+
+
+def test_the_lock_is_per_address_so_a_stranger_cant_lock_the_owner_out(api):
+    stranger, owner = _from("203.0.113.9"), _from("198.51.100.7")
+    for _ in range(5):
+        stranger.post("/auth/login", json={"email": "owner@example.com", "password": "wrong"})
+    r = stranger.post("/auth/login", json={"email": "owner@example.com", "password": "secret1"})
+    assert _error(r) == (429, "Too many wrong passwords. Try again in 15 minutes.")
+    # The owner, elsewhere, still signs in.
+    assert owner.post("/auth/login", json={"email": "owner@example.com", "password": "secret1"}).status_code == 200
+
+
+def test_20_failed_sign_ins_lock_the_address_whatever_the_email_or_station(api):
+    attacker = _from("203.0.113.9")
+    for i in range(15):
+        attacker.post("/auth/login", json={"email": f"guess{i}@example.com", "password": "wrong"})
+    for i in range(5):  # a 6th would be refused by the station's own lock, uncounted
+        attacker.post("/auth/station-login", json={"stationId": "10", "password": f"wrong{i}"})
+    assert api.redis.ttl["ip-fail:203.0.113.9"] == 15 * 60
+    r = attacker.post("/auth/login", json={"email": "owner@example.com", "password": "secret1"})
+    assert _error(r) == (429, "Too many failed sign-ins from this network. Try again in 15 minutes.")
+    assert _error(attacker.post("/device/login", json={"stationId": "10", "password": "x"}))[0] == 429
+    assert _from("198.51.100.7").post("/auth/login", json={"email": "owner@example.com",
+                                                           "password": "secret1"}).status_code == 200
+
+
+def test_the_tunnel_header_counts_only_from_this_pc(api):
+    # Through the tunnel (from this PC) the visitor's own address is used...
+    tunnel = _from("127.0.0.1")
+    tunnel.post("/auth/login", json={"email": "owner@example.com", "password": "wrong"},
+                headers={"CF-Connecting-IP": "203.0.113.9"})
+    assert "login-fail:owner@example.com:203.0.113.9" in api.redis.data
+    # ...but from anywhere else the header is ignored, so it can't dodge the limits.
+    _from("198.51.100.7").post("/auth/login", json={"email": "owner@example.com", "password": "wrong"},
+                               headers={"CF-Connecting-IP": "192.0.2.1"})
+    assert "login-fail:owner@example.com:198.51.100.7" in api.redis.data
+    assert "login-fail:owner@example.com:192.0.2.1" not in api.redis.data
 
 
 def test_login_checks(api):
@@ -489,7 +531,8 @@ SIGNUP = {"email": "new@example.com", "password": "test1234", "stationName": "Ma
     ("change", "message"),
     [
         ({"email": "not-an-email"}, "Enter a valid email address."),
-        ({"password": "123"}, "Password must be at least 6 characters."),
+        ({"password": "123"}, "Password must be at least 8 characters."),
+        ({"password": "1234567"}, "Password must be at least 8 characters."),
         ({"stationName": "  "}, '"stationName" is required.'),
         ({"stationCount": 0}, '"stationCount" must be from 1 to 20.'),
         ({"stationCount": 21}, '"stationCount" must be from 1 to 20.'),
@@ -509,6 +552,16 @@ def test_signup(api):
     assert _error(api.client.post("/auth/signup", json={**SIGNUP, "email": "taken@example.com"})) == (
         409, "An account with this email already exists.",
     )
+
+
+def test_at_most_5_new_accounts_an_hour_from_one_address(api):
+    one = _from("203.0.113.9")
+    for i in range(5):
+        assert one.post("/auth/signup", json={**SIGNUP, "email": f"new{i}@example.com"}).status_code == 201
+    assert api.redis.ttl["signups:203.0.113.9"] == 60 * 60
+    r = one.post("/auth/signup", json={**SIGNUP, "email": "new5@example.com"})
+    assert _error(r) == (429, "Too many new accounts from this network. Try again in an hour.")
+    assert _from("198.51.100.7").post("/auth/signup", json={**SIGNUP, "email": "new6@example.com"}).status_code == 201
 
 
 # ---- Ownership --------------------------------------------------------------------------
@@ -634,7 +687,7 @@ def test_five_wrong_station_passwords_lock_that_stations_device_sign_in(api):
     for _ in range(5):
         assert _error(_device_login(api, password="wrong"))[0] == 401
     assert _error(_device_login(api)) == (429, "Too many wrong passwords. Try again in 15 minutes.")
-    assert api.redis.ttl["device-login-fail:10"] == 15 * 60
+    assert api.redis.ttl["device-login-fail:10:testclient"] == 15 * 60
     assert _device_login(api, station="20", password="station-pass-20").status_code == 200  # other stations unaffected
 
 
@@ -946,14 +999,14 @@ def test_signing_in_with_two_step_login(two_step):
     assert two_step.redis.ttl[keys.two_step_ticket_key(ticket)] == 5 * 60
     assert ticket not in str(two_step.redis.data)  # kept hashed, like every token
     assert _error(two_step.client.post("/auth/login/two-step", json={"ticket": ticket, "code": "000000"})) == WRONG_CODE
-    assert two_step.redis.data["login-fail:owner@example.com"] == "1"  # a wrong code counts like a wrong password
+    assert two_step.redis.data["login-fail:owner@example.com:testclient"] == "1"  # a wrong code counts like a wrong password
     r = two_step.client.post("/auth/login/two-step", json={"ticket": ticket, "code": _now_code(secret)})
     assert r.status_code == 200
     token = r.json()["token"]
     assert r.json()["owner"] == {"id": "1", "name": "Owner", "email": "owner@example.com", "since": "2026-10-27"}
     assert two_step.redis.data[keys.session_key(token)] == "1"
     assert keys.two_step_ticket_key(ticket) not in two_step.redis.data  # a ticket works once
-    assert "login-fail:owner@example.com" not in two_step.redis.data
+    assert "login-fail:owner@example.com:testclient" not in two_step.redis.data
     # The same code can't sign in a second time, even with a new password step.
     again = _login(two_step).json()["ticket"]
     assert _error(two_step.client.post("/auth/login/two-step", json={"ticket": again, "code": _now_code(secret)})) == WRONG_CODE
@@ -1101,7 +1154,7 @@ def test_a_staff_cnic_is_stored_one_way_however_it_was_typed(api, typed):
 
 def test_the_same_cnic_typed_another_way_is_still_the_same_person(api):
     r = api.client.post("/staff", json={"name": "X", "phone": "0300-1111111", "cnic": "3520211111111"}, headers=AUTH)
-    assert _error(r) == (409, "A staff member with this CNIC is already registered.")
+    assert _error(r) == (409, "You already have a staff member with this CNIC.")
     r = api.client.post("/staff", json={"name": "X", "phone": "0300-1111111", "cnic": "12345"}, headers=AUTH)
     assert _error(r) == (422, "Enter the 13-digit CNIC.")
 
@@ -1246,7 +1299,7 @@ def test_staff(api):
     assert _error(post({"name": "A", "phone": "1", "email": "bad"})) == (422, "Enter a valid email address.")
     assert _error(post({"name": "A"})) == (422, '"phone" is required.')
     assert _error(post({"name": "A", "phone": "1", "cnic": "35202-1111111-1"})) == (
-        409, "A staff member with this CNIC is already registered.",
+        409, "You already have a staff member with this CNIC.",
     )
     assert post({"name": "A", "phone": "1", "role": "", "email": ""}).status_code == 201
     assert api.store.last["staff"] == {"name": "A", "role": "Attendant", "phone": "1", "cnic": None, "email": None}

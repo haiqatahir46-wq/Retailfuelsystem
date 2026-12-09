@@ -21,6 +21,8 @@ GRADES = ("Petrol", "Diesel", "Hi-Octane")
 # The limits the Flutter app's forms enforce (lib/models/station.dart), so
 # the API accepts exactly what the app lets an owner type.
 MAX_SIGNUP_STATIONS = 20
+# An owner's password, chosen at sign-up (the app checks the same).
+MIN_PASSWORD_LENGTH = 8
 MAX_NOZZLES_PER_GRADE = 40
 MAX_CAPACITY_LITRES = Decimal(1_000_000)
 

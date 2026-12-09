@@ -617,6 +617,7 @@ async def check_database_rules(rep: Report, con: asyncpg.Connection) -> None:
     ledger = await con.fetchrow("SELECT reference_type, reference_id FROM stock_ledger LIMIT 1")
     open_price = await con.fetchrow("SELECT product_id FROM price_history WHERE effective_to IS NULL LIMIT 1")
     staff = await con.fetchval("SELECT employee_id FROM employees LIMIT 1")
+    person = await con.fetchrow("SELECT owner_id, cnic FROM employees WHERE cnic IS NOT NULL LIMIT 1")
 
     # (what, SQL, args, the rule that must refuse it: a constraint name or words of the trigger's message)
     tries: list[tuple[str, str, tuple, str]] = []
@@ -642,6 +643,10 @@ async def check_database_rules(rep: Report, con: asyncpg.Connection) -> None:
                       "SELECT tank_id, change_liters, reference_type, reference_id FROM stock_ledger "
                       "WHERE reference_type = $1 AND reference_id = $2", (ledger["reference_type"], ledger["reference_id"]),
                       "stock_ledger_one_row_per_source"))
+    if person:
+        tries.append(("the same person (CNIC) twice for one owner",
+                      "INSERT INTO employees (owner_id, full_name, position, cnic) VALUES ($1, 'Audit', 'Attendant', $2)",
+                      (person["owner_id"], person["cnic"]), "employees_owner_cnic_key"))
     if open_price:
         tries.append(("a second current price for one grade",
                       "INSERT INTO price_history (product_id, price, effective_from) VALUES ($1, 1, localtimestamp)",
@@ -1010,6 +1015,9 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
     lock_email = f"audit-lockout-{stamp}@example.com"
     owner_id: int | None = None
     station_ids: list[int] = []
+    # The audit signs up an owner and makes deliberate failed sign-ins from this PC on every run (the
+    # planted-bug test runs it 30+ times), so it starts this PC's per-address counters afresh.
+    await redis.delete(*[f"{kind}:{ip}" for kind in ("signups", "ip-fail") for ip in ("127.0.0.1", "::1")])
     try:
         r1 = await http.get("/stations")
         r2_ = await http.get("/stations", headers={"Authorization": "Bearer " + "0" * 64})
@@ -1166,7 +1174,7 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
         rep.check("C9", "Staff: added as Attendant by default, listed, one person per CNIC",
                   s1.status_code == 201 and s1.json()["role"] == "Attendant"
                   and [m["name"] for m in listed] == ["Audit Person"]
-                  and (s2.status_code, error_of(s2)) == (409, "A staff member with this CNIC is already registered."),
+                  and (s2.status_code, error_of(s2)) == (409, "You already have a staff member with this CNIC."),
                   f"Add -> {s1.status_code} ({s1.json().get('role')}); same CNIC again -> {s2.status_code} "
                   f"\"{error_of(s2)}\"; list: {[m['name'] for m in listed]}.")
 
@@ -1246,13 +1254,37 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
         for _ in range(6):
             x = await http.post("/auth/login", json={"email": lock_email, "password": "wrong"})
             codes.append(x.status_code)
-        lock_key = f"login-fail:{lock_email.lower()}"
-        lock_ttl = await redis.ttl(lock_key)
-        failures = await redis.get(lock_key)
-        rep.check("C14", "5 wrong passwords lock that email for 15 minutes (Redis login-fail:<email>)",
-                  codes == [401] * 5 + [429] and 0 < lock_ttl <= 900 and failures == "5"
+        lock_keys = [k async for k in redis.scan_iter(match=f"login-fail:{lock_email.lower()}:*")]
+        lock_ttl = await redis.ttl(lock_keys[0]) if lock_keys else -2
+        failures = await redis.get(lock_keys[0]) if lock_keys else None
+        rep.check("C14", "5 wrong passwords lock that email for 15 minutes from that address (Redis login-fail)",
+                  codes == [401] * 5 + [429] and len(lock_keys) == 1 and 0 < lock_ttl <= 900 and failures == "5"
                   and error_of(x) == "Too many wrong passwords. Try again in 15 minutes.",
-                  f"Replies {codes}; the 6th said \"{error_of(x)}\"; Redis counted {failures} failures, TTL {lock_ttl} s.")
+                  f"Replies {codes}; the 6th said \"{error_of(x)}\"; Redis counted {failures} failures under "
+                  f"{lock_keys[0] if lock_keys else 'no key'}, TTL {lock_ttl} s.")
+
+        # C30 -- a stranger can't lock the owner out, and one address can't keep trying. Through the
+        # tunnel the server takes the visitor's address from CF-Connecting-IP (believed only from
+        # this PC, where the audit runs), so two made-up addresses stand for two people.
+        stranger, owner_side = {"CF-Connecting-IP": "203.0.113.77"}, {"CF-Connecting-IP": "198.51.100.77"}
+        for _ in range(5):
+            await http.post("/auth/login", json={"email": email, "password": "wrong"}, headers=stranger)
+        locked = await http.post("/auth/login", json={"email": email, "password": password}, headers=stranger)
+        elsewhere = await http.post("/auth/login", json={"email": email, "password": password}, headers=owner_side)
+        if elsewhere.status_code == 200:
+            await http.post("/auth/logout", headers={"Authorization": f"Bearer {elsewhere.json()['token']}"})
+        for i in range(15):  # 20 failures in all from the stranger's address
+            await http.post("/auth/login", json={"email": f"nobody{i}-{stamp}@example.com", "password": "wrong"},
+                            headers=stranger)
+        capped = await http.post("/auth/login", json={"email": f"fresh-{stamp}@example.com", "password": "x"},
+                                 headers=stranger)
+        rep.check("C30", "A stranger's wrong passwords don't lock the owner out elsewhere; 20 failures lock "
+                         "that address", locked.status_code == 429 and elsewhere.status_code == 200
+                  and (capped.status_code, error_of(capped))
+                  == (429, "Too many failed sign-ins from this network. Try again in 15 minutes."),
+                  f"Owner's right password from the stranger's address -> {locked.status_code}, from another "
+                  f"address -> {elsewhere.status_code}; after 20 failures, the stranger's address -> "
+                  f"{capped.status_code} \"{error_of(capped)}\".")
 
         # C15 -- bad requests
         bad = [
@@ -1319,7 +1351,8 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
         lock_station = station_ids[0]  # the signup station, which has no password
         lock_codes = [(await http.post("/device/login", json={"stationId": str(lock_station), "password": "wrong"})
                        ).status_code for _ in range(6)]
-        device_lock_ttl = await redis.ttl(f"device-login-fail:{lock_station}")
+        device_lock_keys = [k async for k in redis.scan_iter(match=f"device-login-fail:{lock_station}:*")]
+        device_lock_ttl = await redis.ttl(device_lock_keys[0]) if device_lock_keys else -2
         rep.check("C18", "A station's device signs in with the station's ID and password; 5 wrong ones lock it out",
                   (bad_login.status_code, error_of(bad_login)) == (401, "Wrong station ID or password.")
                   and good_login.status_code == 200 and good_login.json()["station"]["id"] == str(sid)
@@ -1698,9 +1731,11 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
             for s in station_ids:
                 device_keys += [f"device-session:{t}" for t in await redis.smembers(f"device-sessions:{s}")]
                 device_keys += [f"session:{t}" for t in await redis.smembers(f"station-sessions:{s}")]
-                device_keys += [f"device-sessions:{s}", f"station-sessions:{s}", f"device-login-fail:{s}"]
-            keys = nozzle_keys + device_keys + [f"sales:v2:{s}:{p}" for s in station_ids for p in PERIODS] + [
-                f"login-fail:{lock_email.lower()}"]
+                device_keys += [f"device-sessions:{s}", f"station-sessions:{s}"]
+                device_keys += [k async for k in redis.scan_iter(match=f"device-login-fail:{s}:*")]
+            keys = nozzle_keys + device_keys + [f"sales:v2:{s}:{p}" for s in station_ids for p in PERIODS]
+            keys += [k async for k in redis.scan_iter(match=f"login-fail:*{stamp}*")]
+            keys += ["ip-fail:203.0.113.77", "ip-fail:198.51.100.77"]
             await redis.delete(*keys)
             left = await con.fetchval(
                 """SELECT (SELECT count(*) FROM users WHERE user_id = $1) + (SELECT count(*) FROM stations WHERE owner_id = $1)

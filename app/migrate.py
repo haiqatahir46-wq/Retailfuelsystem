@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from .config import PROJECT_DIR, ConfigError, load_settings
+from .config import PROJECT_DIR, ConfigError, admin_settings, load_settings
 from .db import connect
 
 MIGRATIONS_DIR = PROJECT_DIR / "migrations"
@@ -36,7 +36,9 @@ async def _main(args: list[str]) -> int:
         print(error, file=sys.stderr)
         return 64
 
-    con = await connect(settings)
+    # Changing tables needs the administrator account; the server's own
+    # account (app/make_app_role.py) can only read and write rows.
+    con = await connect(admin_settings(settings))
     try:
         await con.execute(
             """CREATE TABLE IF NOT EXISTS public.schema_migrations (

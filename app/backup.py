@@ -43,7 +43,7 @@ from pathlib import Path
 
 import asyncpg
 
-from .config import ENV_FILE, PROJECT_DIR, ConfigError, Settings, load_settings, read_env_file
+from .config import ENV_FILE, PROJECT_DIR, ConfigError, Settings, admin_settings, load_settings, read_env_file
 from .db import connect
 from .ensure_keys import set_env_value
 
@@ -139,10 +139,11 @@ async def back_up(settings: Settings, *, interactive: bool) -> tuple[bool, str]:
     BACKUP_DIR.mkdir(exist_ok=True)
     target = BACKUP_DIR / f"{settings.db_name}-{datetime.now():%Y-%m-%d_%H%M}.dump"
     partial = target.with_suffix(".partial")
+    admin = admin_settings(settings)  # the account that owns every table, so nothing is left out
     dumped = subprocess.run(
-        [str(pg_dump), "--format=custom", f"--file={partial}", "--host", settings.db_host,
-         "--port", str(settings.db_port), "--username", settings.db_user, "--no-password", settings.db_name],
-        env=tool_env(settings), capture_output=True, text=True)
+        [str(pg_dump), "--format=custom", f"--file={partial}", "--host", admin.db_host,
+         "--port", str(admin.db_port), "--username", admin.db_user, "--no-password", admin.db_name],
+        env=tool_env(admin), capture_output=True, text=True)
     if dumped.returncode != 0:
         partial.unlink(missing_ok=True)
         return False, f"Backup failed: {dumped.stderr.strip()}"

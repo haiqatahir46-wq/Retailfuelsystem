@@ -29,7 +29,7 @@ Every calculation is in one file, [app/calculations.py](app/calculations.py). [A
 | `n8n/` | The AI sales agent in n8n: the workflow (`sales_agent.workflow.json`), its one-time setup (`setup.py`) and its end-to-end test (`test_n8n_agent.py`). `app/agent_api.py` holds the backend routes it calls. |
 | `agent/` | The Python version of the AI sales agent (`python -m agent`), kept as a backup: takes each finished fill from Redis, has Claude find its product and decide whether it is a sale, and saves the decision and the sale in PostgreSQL. |
 | `devices/` | The pump-to-Redis chain: the serial protocol (microcontroller → ESP32), the ESP32 and pump-simulator sketches, and a simulator to test without hardware. See [devices/README.md](devices/README.md). |
-| `migrations/`, `seed/` | The schema migrations and the demo data. `001` is the same file the Dart backend uses; `002`–`006` add the station device password, the AI agent's fills, two-step login, an index on every foreign key, and rules the database keeps itself (a real fuel grade, stock counted once and in the right direction, one current price per grade, nothing linked across stations). |
+| `migrations/`, `seed/` | The schema migrations and the demo data. `001` is the same file the Dart backend uses; `002`–`007` add the station device password, the AI agent's fills, two-step login, an index on every foreign key, rules the database keeps itself (a real fuel grade, stock counted once and in the right direction, one current price per grade, nothing linked across stations), and a CNIC unique per owner. |
 | `tests/` | Unit tests: calculations, validation, settings, the HTTP layer and the AI sales agent, against in-memory fakes of the databases and of Claude. |
 | `audit/` | The independent audit (`python -m audit`) and its own test (`python -m audit.mutation_test`), plus two read-only database checks: `db_probe.py` (settings, sizes, missing indexes, security) and `db_timing.py` (how fast typical lookups are). |
 | `postman/` | The Postman collection and environment. |
@@ -93,6 +93,7 @@ Run these from `C:\Flutter\parco_fuel_backend`. `py` below stands for `.\.venv\S
 | `backup_db.bat` | Backs up the database to `backups\fuelmanagementsystemdb-<date>_<time>.dump`, reads the file back to check it, and puts a **locked** copy (`.dump.pgp`, AES-256 with your backup password) in `OneDrive\PARCO backups` (or `BACKUP_COPY_DIR`), so a copy survives this PC. The first time, it asks you to choose the backup password: **write it down somewhere other than this PC**. Keeps the newest 14 in each place. |
 | `py -m app.backup --schedule 03:00` | Sets up the daily backup (already done: Windows task "PARCO database backup", 03:00 on this PC's clock, or at the next chance if the PC was off). Each run writes a line to `backups\backup.log`. |
 | `py -m app.backup --unlock <file>.dump.pgp` | Turns a locked copy back into a `.dump`. To restore a `.dump`, stop the server first, then: `pg_restore --clean --if-exists -h localhost -U postgres -d fuelmanagementsystemdb backups\<file>.dump` (pg_restore is in `C:\Program Files\PostgreSQL\18\bin`). |
+| `py -m app.make_app_role` | Gives the server its own limited PostgreSQL account, `parco_app` (already done): it can read and write rows but not change or drop tables, switch off checks or read files on this PC. `.env` then holds `DB_USER=parco_app` and the administrator as `DB_ADMIN_USER`/`DB_ADMIN_PASSWORD`, which only migrations and backups use. Run again to give `parco_app` a new password. |
 | `py -m audit.db_probe` | A read-only health check of the database: settings, who may connect, each table's rows and size, foreign keys without an index, duplicate indexes and how passwords are kept. |
 | `py -m audit.db_timing` | Times five typical lookups and shows whether each uses an index or reads the whole table. Read-only. |
 
@@ -208,14 +209,16 @@ Losing Redis signs everyone out and empties the caches. It can also lose fills t
 |---|---|---|
 | `session:<token id>` | The signed-in owner's id, or `<owner id>:<station id>` for a station sign-in. Logout deletes it. | 7 days |
 | `station-sessions:<station>` | The token ids of app sign-ins with the station's password, so a password change can sign them all out. | 7 days |
-| `login-fail:<email>` | The failed sign-ins and wrong two-step codes; 5 lock the email. | 15 minutes from the first failure |
+| `login-fail:<email>:<address>` | Failed sign-ins and wrong two-step codes for that email from one network address; 5 lock the email **from that address only**, so a stranger can't lock the owner out everywhere. | 15 minutes from the first failure |
+| `ip-fail:<address>` | Every failed sign-in of any kind from one address; 20 lock that address out of all sign-ins. Through the tunnel the address is Cloudflare's `CF-Connecting-IP`, believed only from this PC. | 15 minutes from the first failure |
+| `signups:<address>` | New accounts from one address; at most 5 an hour. | 1 hour |
 | `two-step-ticket:<ticket id>` | A right password waiting for its two-step code: the owner's id. | 5 minutes |
 | `two-step-used:<owner>` | The time step of the owner's last accepted code, so it can't be used again. | 2 minutes |
 | `sales:v2:<station>:<period>` | A cached sales report. | 60 seconds |
 | `nozzle-live:<nozzle>` | A pump's latest reading. | 5 minutes |
 | `device-session:<token id>` | The station a device signed in to. | 30 days |
 | `device-sessions:<station>` | The station's device token ids, so a password change can sign them all out. | 30 days |
-| `device-login-fail:<station>` | Failed sign-ins with the station's password, from its device or the app; 5 lock that station's sign-in. | 15 minutes from the first failure |
+| `device-login-fail:<station>:<address>` | Failed sign-ins with the station's password, from its device or the app; 5 lock that station's sign-in from that address. | 15 minutes from the first failure |
 | `pump-fills` | A stream (queue) of finished fills waiting for the AI sales agent, read through the consumer group `sales-agent`. A fill is acknowledged only after its decision is saved in PostgreSQL. | The newest 10,000 are kept |
 | `sales-agent:alive` | Set by the Python agent while it runs. | 60 seconds, renewed every few seconds |
 | `agent-attempts:<fill id>` | How many times the n8n agent has been handed a fill; after 5 it is flagged. | 1 day |

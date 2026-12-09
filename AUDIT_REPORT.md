@@ -24,11 +24,11 @@
 - two-step login, for owners who sign in from another country: the password alone gives no session, a wrong code counts toward the lockout, and a code works once;
 - Redis holds only a SHA-256 of each sign-in token, never the token itself (F9, fixed).
 
-**Owners abroad reach it over https.** `start_tunnel.bat` opens a Cloudflare tunnel from this PC, so no router port is opened and PostgreSQL and Redis stay private. The n8n agent's routes refuse anything that came through the tunnel. One thing still needs attention before wide use: a per-IP limit on login attempts (F6).
+**Owners abroad reach it over https.** `start_tunnel.bat` opens a Cloudflare tunnel from this PC, so no router port is opened and PostgreSQL and Redis stay private. The n8n agent's routes refuse anything that came through the tunnel. Since 9 Dec wrong passwords are also counted per network address, so a stranger can't lock an owner out, and one address can't keep guessing or keep creating accounts (F6, fixed).
 
 **It holds up under bursts.** 60 pump readings arriving at the same moment are all accepted, in 1.5 seconds. The audit's stronger tests found that this used to fail, and it is now fixed (F15).
 
-**The database is backed up and indexed.** Since 7 Dec, `backup_db.bat` saves a checked copy of the whole database (proven by a full restore), and every foreign key has an index, which made typical lookups 4–110 times faster (F16, F17). Still open: the server connects to PostgreSQL as its superuser (F18).
+**The database is backed up and indexed.** Since 7 Dec, `backup_db.bat` saves a checked copy of the whole database (proven by a full restore), and every foreign key has an index, which made typical lookups 4–110 times faster (F16, F17). Since 9 Dec the server signs in to PostgreSQL with its own limited account, which can't change tables (F18, fixed), and the database keeps its own rules (F20).
 
 **The audit itself was tested.** 32 deliberate bugs were planted in a copy of the backend, one at a time, and the audit caught all 32 of them.
 
@@ -36,8 +36,8 @@ Results as of 7 December 2026:
 
 | Layer | Result |
 |---|---|
-| Unit tests (`py -m pytest`): calculations, input checks, settings, every route against a fake database, two-step login (including the RFC 6238 reference codes), Save Log, and the AI sales agent (Python version and n8n routes) against a fake Claude | **235 passed** |
-| Independent audit (`py -m audit`), 65 checks on the real data and the running server | **64 passed, 0 failed, 1 warning** on 9 Dec ([AUDIT_RESULTS.md](AUDIT_RESULTS.md)) |
+| Unit tests (`py -m pytest`): calculations, input checks, settings, every route against a fake database, two-step login (including the RFC 6238 reference codes), Save Log, and the AI sales agent (Python version and n8n routes) against a fake Claude | **240 passed** |
+| Independent audit (`py -m audit`), 66 checks on the real data and the running server | **65 passed, 0 failed, 1 warning** on 9 Dec, signed in as the limited `parco_app` account ([AUDIT_RESULTS.md](AUDIT_RESULTS.md)) |
 | Mutation test of the audit (`py -m audit.mutation_test`), 32 planted bugs | **32 of 32 caught** on 30 Nov: 31 in the full run, and the one whose run the PC slept through caught when run again on its own; the control run with no bug passed ([MUTATION_RESULTS.md](MUTATION_RESULTS.md)) |
 | The Flutter app's full live test (`test/live_full_test.dart`): every change the app makes, through its own code, as a temporary owner | **Passed** on 29 Nov: 19 actions, each stored and read back after signing in again |
 | The AI agent in n8n, end to end with a stand-in Claude (`n8n/test_n8n_agent.py`) | **13 of 13 checks passed** ([N8N_AGENT_AUDIT.md](N8N_AGENT_AUDIT.md)) |
@@ -51,10 +51,10 @@ There are 20 findings in section 5:
 
 | Severity | Count | Which | What they are |
 |---|---|---|---|
-| Medium | 4 | F3, F4, F6, F18 | Fix before real use. |
-| Low | 6 | F2, F5, F7, F8, F10, F19 | Small risks. |
+| Medium | 2 | F3, F4 | Fix before real use. |
+| Low | 5 | F2, F5, F7, F8, F10 | Small risks. |
 | Information | 3 | F11, F12, F13 | Design notes. |
-| Fixed | 7 | F1, F9, F14, F15, F16, F17, F20 | Fixed during the audit. |
+| Fixed | 10 | F1, F6, F9, F14, F15, F16, F17, F18, F19, F20 | Fixed during the audit. |
 
 None of the open ones is a wrong calculation in the backend.
 
@@ -173,6 +173,14 @@ On 7 December the database itself was audited (`py -m audit.db_probe`, read-only
 
 Two security settings were left for the owner to decide (F18, F19).
 
+On 9 December the security was finished for real owners (F6, F8, F18, F19):
+
+- **Sign-in limits per network address.** 5 wrong passwords lock that email only from the address they came from, so a stranger who knows an owner's email can't lock the owner out; 20 failed sign-ins of any kind lock the address for 15 minutes; at most 5 new accounts an hour come from one address. Wrong passwords when turning two-step login off count too. Through the tunnel the address is Cloudflare's `CF-Connecting-IP`, which the server believes only from this PC, so nobody can fake it to dodge the limits. Checks C14 and C30, and 5 new unit tests.
+- **Passwords of at least 8 characters** for new accounts, in the app and the server alike.
+- **A CNIC is unique per owner** (migration 007), so the same person can work for two owners, and the message no longer tells one owner about another's staff. A24 checks the new rule.
+- **The server's own database account.** `py -m app.make_app_role` made `parco_app`, which can read and write rows but can't create, change or drop tables; the server, the agent and the tools use it, and only migrations and backups use the administrator. The whole audit ran as `parco_app` and passed, and so did the app's live test of every change it makes.
+- **PostgreSQL listens only on this PC** from its next restart.
+
 On 9 December the backups were finished and the database was given its own rules (F16, F20):
 
 - **Backups run every day by themselves** (Windows task "PARCO database backup"), and each one also puts a copy **locked with the backup password** (AES-256, OpenPGP format, through the database's pgcrypto) in `OneDrive\PARCO backups`, so a copy survives this PC. The copy is checked to unlock to the same file before it is kept; a wrong password is refused.
@@ -187,9 +195,9 @@ On 9 December the backups were finished and the database was given its own rules
 | F3 | Medium | **Orders never leave "on order".** There is no way to record a delivery or cancel an order, so pending litres keep reducing a tank's room until Create Reorder refuses everything. | Station 34's Petrol tank has 2,100 L pending: the 2,000 L in the demo data plus 100 L from an earlier Postman run. | Add "deliver" and "cancel" endpoints. Delivering should save the delivery, its ledger row, the new tank level and the order's status in one transaction. |
 | F4 | Medium | **The tank level is a stored number, and no opening stock is recorded.** Since 22 Nov the AI sales agent lowers it in the same transaction as each sale's ledger row; nothing yet raises it (deliveries, F3). | A5: every tank's level agrees with its ledger today, but only on the demo's assumption that each tank started full. | When a tank is created, record its opening stock as a ledger entry. After that, change the level only in the same transaction as a ledger row, or calculate it as the ledger total. |
 | F5 | Low (data) | **The price list starts after the sales.** Its first entry is dated 20 Oct 2026, but the sales go back to Nov 2025. | A2: 6,995 of 7,304 sales have no price-list entry to check against. All 309 that do were charged the listed price. | Have `seed/demo.sql` date the price-list entries from the first sale. |
-| F6 | Medium (security) | **The lockout is per email.** Anyone who knows an owner's email can keep them locked out with 5 wrong passwords every 15 minutes, and nothing limits one attacker trying many emails. Two-step login stops a guessed or stolen password from opening the account, but not this lock-out. | C14 shows the lockout working exactly as designed. | Also count failures per IP address, and lock out by email and IP together. Through the tunnel every request arrives from this PC, so take the address from Cloudflare's `CF-Connecting-IP` header. |
+| F6 | Fixed | **The lockout is per email.** Anyone who knows an owner's email can keep them locked out with 5 wrong passwords every 15 minutes, and nothing limits one attacker trying many emails. Two-step login stops a guessed or stolen password from opening the account, but not this lock-out. | C14 shows the lockout working exactly as designed. | Also count failures per IP address, and lock out by email and IP together. Through the tunnel every request arrives from this PC, so take the address from Cloudflare's `CF-Connecting-IP` header. **Fixed on 9 Dec:** failures now count per email *and* network address (5 lock that email from that address only), 20 failures of any kind lock the address, and at most 5 accounts an hour come from one address. Through the tunnel the address is `CF-Connecting-IP`, believed only from this PC. Checks C14 and C30. |
 | F7 | Low (deployment) | **CORS allows any website (`*`), and plain http stays on for this PC and the local Wi-Fi.** HTTPS now comes from the secure tunnel (27 Nov) for everyone outside. Cloudflare decrypts the https at its edge and passes it on through the tunnel, so Cloudflare is trusted with the traffic. | C16; the live tunnel run | Set `CORS_ORIGIN` to the web app's address if a web version is added. Use only the https address outside the station. |
-| F8 | Low (privacy) | **Error messages reveal who is registered.** Sign-up says whether an email is registered. Adding staff says whether a CNIC is registered with **any** owner, because CNICs are unique across the whole database. | C9 | Make CNICs unique per owner. |
+| F8 | Low (privacy) | **Error messages reveal who is registered.** Sign-up says whether an email is registered. Adding staff says whether a CNIC is registered with **any** owner, because CNICs are unique across the whole database. | C9 | Make CNICs unique per owner. **The CNIC part is fixed (9 Dec, migration 007):** a CNIC is unique per owner, and the message no longer reveals another owner's staff. Sign-up still says when an email is registered, as most sites do. |
 | F9 | Fixed | **Session tokens were stored in Redis as they are**, so anyone who could read Redis could use any live session. | C3, C28 | Fixed on 27 Nov: Redis keys hold each token's SHA-256 instead, for owners, station sign-ins and devices alike. Everyone signed in once more after the update. |
 | F10 | Low | **Some stored copies can drift.** `stations.no_of_nozzles` and `fuel_products.current_price` copy what other tables say, and `vehicle_transactions.amount` has no check against litres × price. | A17, A20 and A21: all consistent today. | Calculate them, or add triggers and CHECK constraints. |
 | F11 | Information | **"Monthly" is the last 28 days, and "yearly" ends with this month so far.** So Month 12 is this calendar month. The app's built-in demo data instead makes Month 12 the sum of the 4 weeks, so demo mode and server mode label it differently. | B3, B4 | Label the yearly rows with month names (for example "Nov 2026"). |
@@ -199,8 +207,8 @@ On 9 December the backups were finished and the database was given its own rules
 | F15 | Fixed | **Redis connections had no limit.** A burst of about 20 requests at once used up Redis Cloud's 30 connections, and from then on every request failed with a server error. Many pumps reporting together would have caused this. | Found by the strengthened C6 test. Redis said "max number of clients reached". | Fixed: at most 10 connections per server, and extra requests wait. C21 sends 60 readings at once, and all are accepted in 1.5 s. |
 | F16 | Fixed | **The database had no backup.** A failed disk or a mistaken delete would have lost every owner's data. | Database audit, 7 Dec: no backup script, task or file. | Fixed on 7 Dec: `backup_db.bat`, proven by a full restore into a temporary database. Since 9 Dec it runs every day by itself and keeps a password-locked copy in OneDrive. Choose the backup password once (double-click `backup_db.bat`) and sign in to OneDrive, or no copy leaves this PC. |
 | F17 | Fixed | **24 of 38 foreign keys had no index**, so lookups and deletes along them read the whole table, and 12 tables had never been analyzed. | `py -m audit.db_probe`; every timed lookup was a full table scan. | Fixed on 7 Dec by migration 005; lookups became 4–110 times faster. A23 keeps it true. |
-| F18 | Medium (security) | **The server connects to PostgreSQL as `postgres`, a superuser** (and the only login account). If a query were ever abused, nothing in the database would limit it: a superuser can drop the database or read files on the PC. | `py -m audit.db_probe` | Create an account that can only read and write the tables (and run `py -m app.migrate` as `postgres`), and put it in `.env`. |
-| F19 | Low (security) | **PostgreSQL listens on every network card** (`listen_addresses = '*'`). Its access rules let in only this PC, so nobody else gets in today. | `py -m audit.db_probe` | Set `listen_addresses = 'localhost'` in `postgresql.conf` as a second lock, and restart PostgreSQL. |
+| F18 | Fixed | **The server connects to PostgreSQL as `postgres`, a superuser** (and the only login account). If a query were ever abused, nothing in the database would limit it: a superuser can drop the database or read files on the PC. | `py -m audit.db_probe` | Create an account that can only read and write the tables (and run `py -m app.migrate` as `postgres`), and put it in `.env`. **Fixed on 9 Dec** (`py -m app.make_app_role`): the server, the agent and the tools sign in as `parco_app`, which can read and write rows but can't create or change tables; migrations and backups use the administrator. The full audit (as `parco_app`) and the app's live test passed afterwards. |
+| F19 | Fixed | **PostgreSQL listens on every network card** (`listen_addresses = '*'`). Its access rules let in only this PC, so nobody else gets in today. | `py -m audit.db_probe` | Set `listen_addresses = 'localhost'` in `postgresql.conf` as a second lock, and restart PostgreSQL. **Fixed on 9 Dec** with `ALTER SYSTEM SET listen_addresses = 'localhost'`; it takes effect when PostgreSQL next restarts (the next PC restart). |
 | F20 | Fixed | **Some rules were kept only by the code**, not the database: a vehicle log's fuel was free text, the same sale could be counted twice in the stock ledger, a grade could have two current prices, and nothing in the database stopped a sale or nozzle being linked to another station. | Database review, 8 Dec; A8, A4 and A21 found no such row in the data. | Fixed on 9 Dec by migration 006; A24 proves each rule refuses a broken row. |
 
 ## 6. Limits of this audit

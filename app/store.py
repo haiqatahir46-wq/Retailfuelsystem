@@ -861,13 +861,13 @@ class Store:
     async def add_staff(
         self, *, owner_id: int, name: str, role: str, phone: str, cnic: str | None, email: str | None
     ) -> dict[str, Any] | None:
-        """Adds a staff member; None when someone already has that CNIC
-        (employees.cnic is unique)."""
+        """Adds a staff member; None when this owner already has someone with that CNIC
+        (unique per owner: migration 007)."""
         async with self._pool.acquire() as con, con.transaction():
             row = await con.fetchrow(
                 """INSERT INTO employees (owner_id, full_name, position, phone, cnic, email)
                    VALUES ($1, $2, $3, $4, $5, $6)
-                   ON CONFLICT (cnic) DO NOTHING
+                   ON CONFLICT (owner_id, cnic) DO NOTHING
                    RETURNING employee_id, full_name, position, phone, status""",
                 owner_id, name, role, phone, cnic, email,
             )

@@ -30,6 +30,7 @@ AGENT_API_KEY), or the Python process in agent/.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
@@ -44,6 +45,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from redis.asyncio import Redis
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import cache as keys
@@ -252,6 +254,45 @@ def _grade_map(body: dict[str, Any], key: str) -> dict[str, Any]:
     return {grade: value.get(grade, 0) for grade in calc.GRADES}
 
 
+LOCKED_OUT = f"Too many wrong passwords. Try again in {keys.LOGIN_LOCKOUT_SECONDS // 60} minutes."
+
+
+def _client_ip(request: Request) -> str:
+    """The network address a request came from. Through the secure tunnel
+    every request reaches the server from this PC (cloudflared runs here),
+    so the visitor's own address is Cloudflare's CF-Connecting-IP header.
+    That header is believed only on a request from this PC: anyone else
+    could send it to dodge the limits below."""
+    host = request.client.host if request.client else "unknown"
+    forwarded = request.headers.get("cf-connecting-ip", "").strip()
+    if forwarded and host in ("127.0.0.1", "::1"):
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
+    return host
+
+
+async def _refuse_if_locked(redis: Redis, ip: str, failures_key: str) -> None:
+    """429 while this address has failed 20 sign-ins of any kind, or this
+    email (or station) has failed 5 times from this address, in the last
+    15 minutes. Locking per address means a stranger who knows an owner's
+    email can't lock the owner out from everywhere else."""
+    if int(await redis.get(keys.ip_failures_key(ip)) or 0) >= keys.MAX_IP_FAILURES:
+        raise ApiError(429, "Too many failed sign-ins from this network. "
+                            f"Try again in {keys.LOGIN_LOCKOUT_SECONDS // 60} minutes.")
+    if int(await redis.get(failures_key) or 0) >= keys.MAX_LOGIN_FAILURES:
+        raise ApiError(429, LOCKED_OUT)
+
+
+async def _count_failure(redis: Redis, ip: str, failures_key: str) -> None:
+    """One more failure for the email (or station) from this address and for
+    the address itself. Each lockout clock starts at the first failure."""
+    for key in (failures_key, keys.ip_failures_key(ip)):
+        if await redis.incr(key) == 1:
+            await redis.expire(key, keys.LOGIN_LOCKOUT_SECONDS)
+
+
 # ---- Open routes ------------------------------------------------------------------
 
 @app.get("/health", tags=["Health"])
@@ -277,18 +318,27 @@ async def sign_up(request: Request) -> JSONResponse:
     if not is_valid_email(email):
         raise ApiError(422, "Enter a valid email address.")
     password = require_string(body, "password", max_length=200, trim=False)
-    if len(password) < 6:
-        raise ApiError(422, "Password must be at least 6 characters.")
+    if len(password) < calc.MIN_PASSWORD_LENGTH:
+        raise ApiError(422, f"Password must be at least {calc.MIN_PASSWORD_LENGTH} characters.")
     typed_name = optional_string(body, "name", max_length=100) or ""
+    station_name = require_string(body, "stationName", max_length=100)
+    station_count = require_int(body, "stationCount", minimum=1, maximum=calc.MAX_SIGNUP_STATIONS)
+    # At most 5 new accounts an hour from one network address, so nobody can
+    # fill the database with made-up owners.
+    redis, ip = _redis(request), _client_ip(request)
+    if int(await redis.get(keys.signups_key(ip)) or 0) >= keys.MAX_SIGNUPS_PER_HOUR:
+        raise ApiError(429, "Too many new accounts from this network. Try again in an hour.")
     owner = await _store(request).sign_up(
         name=typed_name or email.split("@")[0][:100],
         email=email,
         password=password,
-        station_name=require_string(body, "stationName", max_length=100),
-        station_count=require_int(body, "stationCount", minimum=1, maximum=calc.MAX_SIGNUP_STATIONS),
+        station_name=station_name,
+        station_count=station_count,
     )
     if owner is None:
         raise ApiError(409, "An account with this email already exists.")
+    if await redis.incr(keys.signups_key(ip)) == 1:
+        await redis.expire(keys.signups_key(ip), keys.SIGNUP_WINDOW_SECONDS)
     return JSONResponse(await _start_session(request, owner), status_code=201)
 
 
@@ -297,16 +347,12 @@ async def login(request: Request) -> JSONResponse:
     body = await _body(request)
     email = require_string(body, "email", max_length=254)
     password = require_string(body, "password", max_length=200, trim=False)
-    redis = _redis(request)
-    failures_key = keys.login_failures_key(email)
-    failures = int(await redis.get(failures_key) or 0)
-    if failures >= keys.MAX_LOGIN_FAILURES:
-        raise ApiError(429, f"Too many wrong passwords. Try again in {keys.LOGIN_LOCKOUT_SECONDS // 60} minutes.")
+    redis, ip = _redis(request), _client_ip(request)
+    failures_key = keys.login_failures_key(email, ip)
+    await _refuse_if_locked(redis, ip, failures_key)
     account = await _store(request).verify_login(email, password)
     if account is None:
-        # The lockout clock starts at the first failure, not the latest.
-        if await redis.incr(failures_key) == 1:
-            await redis.expire(failures_key, keys.LOGIN_LOCKOUT_SECONDS)
+        await _count_failure(redis, ip, failures_key)
         raise ApiError(401, "Wrong email or password.")
     # Staff accounts share the users table but own no stations; the app is
     # for owners until roles are built.
@@ -354,15 +400,17 @@ async def login_two_step(request: Request) -> JSONResponse:
     owner = await store.owner(int(owner_raw)) if owner_raw and owner_raw.isdecimal() else None
     if owner is None:
         raise ApiError(401, "This sign-in has expired. Enter your email and password again.")
-    failures_key = keys.login_failures_key(owner["email"])
-    if int(await redis.get(failures_key) or 0) >= keys.MAX_LOGIN_FAILURES:
+    ip = _client_ip(request)
+    failures_key = keys.login_failures_key(owner["email"], ip)
+    try:
+        await _refuse_if_locked(redis, ip, failures_key)
+    except ApiError:
         await redis.delete(ticket_key)
-        raise ApiError(429, f"Too many wrong passwords. Try again in {keys.LOGIN_LOCKOUT_SECONDS // 60} minutes.")
+        raise
     owner_id = int(owner["id"])
     secret = await store.two_step_secret(owner_id, request.app.state.settings.two_step_key)
     if not await _code_matches(request, owner_id, secret, code):
-        if await redis.incr(failures_key) == 1:
-            await redis.expire(failures_key, keys.LOGIN_LOCKOUT_SECONDS)
+        await _count_failure(redis, ip, failures_key)
         raise ApiError(401, WRONG_CODE)
     await redis.delete(ticket_key, failures_key)
     return JSONResponse(await _start_session(request, owner))
@@ -382,14 +430,12 @@ async def _check_station_password(request: Request, verify) -> tuple[int, dict[s
         station_id = parse_id(body.get("stationId"))
     except ApiError:
         raise ApiError(401, "Wrong station ID or password.") from None
-    redis = _redis(request)
-    failures_key = keys.device_login_failures_key(station_id)
-    if int(await redis.get(failures_key) or 0) >= keys.MAX_LOGIN_FAILURES:
-        raise ApiError(429, f"Too many wrong passwords. Try again in {keys.LOGIN_LOCKOUT_SECONDS // 60} minutes.")
+    redis, ip = _redis(request), _client_ip(request)
+    failures_key = keys.device_login_failures_key(station_id, ip)
+    await _refuse_if_locked(redis, ip, failures_key)
     found = await verify(station_id, password)
     if found is None:
-        if await redis.incr(failures_key) == 1:
-            await redis.expire(failures_key, keys.LOGIN_LOCKOUT_SECONDS)
+        await _count_failure(redis, ip, failures_key)
         raise ApiError(401, "Wrong station ID or password.")
     await redis.delete(failures_key)
     return station_id, found
@@ -485,9 +531,14 @@ async def two_step_disable(request: Request, session: Session = Depends(signed_i
     body = await _body(request)
     password = require_string(body, "password", max_length=200, trim=False)
     code = require_string(body, "code", max_length=20)
-    store = _store(request)
+    store, redis, ip = _store(request), _redis(request), _client_ip(request)
     owner = await store.owner(session.owner_id)
+    # Wrong passwords here count like at sign-in, so a stolen session can't
+    # be used to guess the password.
+    failures_key = keys.login_failures_key(owner["email"], ip)
+    await _refuse_if_locked(redis, ip, failures_key)
     if await store.verify_login(owner["email"], password) is None:
+        await _count_failure(redis, ip, failures_key)
         raise ApiError(401, "Wrong password.")
     secret = await store.two_step_secret(session.owner_id, key)
     if secret is None:
@@ -856,5 +907,5 @@ async def add_staff(request: Request, session: Session = Depends(signed_in_owner
         email=email or None,
     )
     if member is None:
-        raise ApiError(409, "A staff member with this CNIC is already registered.")
+        raise ApiError(409, "You already have a staff member with this CNIC.")
     return JSONResponse(member, status_code=201)

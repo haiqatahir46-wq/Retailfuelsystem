@@ -53,7 +53,8 @@ async def _main(email: str) -> int:
     # sessions end on their own within 7 days, and nothing can use them now).
     r = keys.create_redis(settings.redis_url)
     try:
-        doomed = [f"nozzle-live:{n}" for n in nozzle_ids] + [keys.login_failures_key(email)]
+        doomed = [f"nozzle-live:{n}" for n in nozzle_ids]
+        doomed += [k async for k in r.scan_iter(match=f"login-fail:{email.lower()}:*")]
         doomed += [f"sales:v2:{s}:{p}" for s in station_ids for p in ("today", "weekly", "monthly", "yearly")]
         removed_keys = await r.delete(*doomed)
     finally:

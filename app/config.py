@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
@@ -50,6 +50,11 @@ class Settings:
     # Encrypts the owners' two-step login secrets in the database. Empty:
     # two-step login can't be turned on (start_server.bat adds one).
     two_step_key: str = field(default="", repr=False)
+    # The administrator account (postgres) for migrations and backups, when
+    # DB_USER is the server's own limited account (python -m
+    # app.make_app_role). Empty: DB_USER does everything.
+    db_admin_user: str = ""
+    db_admin_password: str = field(default="", repr=False)
 
     @property
     def redis_where(self) -> str:
@@ -157,4 +162,15 @@ def load_settings(path: Path = ENV_FILE) -> Settings:
         agent_model=optional("AGENT_MODEL", DEFAULT_AGENT_MODEL),
         agent_api_key=optional("AGENT_API_KEY", ""),
         two_step_key=optional("TWO_STEP_KEY", ""),
+        db_admin_user=optional("DB_ADMIN_USER", ""),
+        db_admin_password=values.get("DB_ADMIN_PASSWORD", ""),
     )
+
+
+def admin_settings(settings: Settings) -> Settings:
+    """The same settings, signed in as the administrator account when one is
+    set (DB_ADMIN_USER): for migrations, backups and making the server's own
+    account. Without one, DB_USER is the administrator."""
+    if not settings.db_admin_user:
+        return settings
+    return replace(settings, db_user=settings.db_admin_user, db_password=settings.db_admin_password)

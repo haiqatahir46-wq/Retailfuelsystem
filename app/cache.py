@@ -9,7 +9,14 @@ Redis can't sign in with what they see.
                            that one station only
 - station-sessions:<id>    the token ids of app sign-ins with a station's password,
                            so a password change can sign them all out at once
-- login-fail:<email>       failed sign-ins; 5 lock the email out for 15 minutes
+- login-fail:<email>:<ip>  failed sign-ins (wrong password or code) for that email
+                           from that network address; 5 lock that email out from
+                           that address for 15 minutes, so a stranger can't lock
+                           the owner out everywhere
+- ip-fail:<ip>             every failed sign-in of any kind from one address; 20
+                           lock that address out of all sign-ins for 15 minutes,
+                           so one attacker can't try many emails or stations
+- signups:<ip>             accounts created from one address; 5 an hour at most
 - two-step-ticket:<ticket id>  a sign-in waiting for its two-step code: the
                            owner's id, for 5 minutes
 - two-step-used:<owner>    the last 30-second step whose code signed the owner
@@ -19,9 +26,9 @@ Redis can't sign in with what they see.
 - device-session:<token id>  the station id a station's device signed in to, for 30 days
 - device-sessions:<id>     the token ids of a station's signed-in devices, so a
                            password change can sign them all out at once
-- device-login-fail:<id>   failed sign-ins with a station's password, from its
-                           device or the app; 5 lock that station's sign-in
-                           for 15 minutes
+- device-login-fail:<id>:<ip>  failed sign-ins with a station's password, from
+                           its device or the app, from that address; 5 lock that
+                           station's sign-in from that address for 15 minutes
 - pump-fills               a stream (queue) of finished fills from the stations'
                            devices, each waiting for the AI sales agent; the
                            agent's consumer group is "sales-agent", and an
@@ -54,6 +61,9 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 LOGIN_LOCKOUT_SECONDS = 15 * 60
 MAX_LOGIN_FAILURES = 5
+MAX_IP_FAILURES = 20
+MAX_SIGNUPS_PER_HOUR = 5
+SIGNUP_WINDOW_SECONDS = 60 * 60
 SALES_CACHE_SECONDS = 60
 LIVE_NOZZLE_SECONDS = 5 * 60
 # A pump's device runs unattended, so its session lasts longer than an
@@ -144,8 +154,16 @@ def station_sessions_key(station_id: int) -> str:
     return f"station-sessions:{station_id}"
 
 
-def login_failures_key(email: str) -> str:
-    return f"login-fail:{email.lower()}"
+def login_failures_key(email: str, ip: str) -> str:
+    return f"login-fail:{email.lower()}:{ip}"
+
+
+def ip_failures_key(ip: str) -> str:
+    return f"ip-fail:{ip}"
+
+
+def signups_key(ip: str) -> str:
+    return f"signups:{ip}"
 
 
 def sales_cache_key(station_id: int, period: str) -> str:
@@ -167,8 +185,8 @@ def device_sessions_key(station_id: int) -> str:
     return f"device-sessions:{station_id}"
 
 
-def device_login_failures_key(station_id: int) -> str:
-    return f"device-login-fail:{station_id}"
+def device_login_failures_key(station_id: int, ip: str) -> str:
+    return f"device-login-fail:{station_id}:{ip}"
 
 
 async def revoke_device_sessions(redis: Redis, station_id: int) -> int:
