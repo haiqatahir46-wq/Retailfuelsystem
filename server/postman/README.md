@@ -9,13 +9,13 @@ These two files test every endpoint of the backend:
 - `PARCO_Fuel_System_API.postman_collection.json`: 80 requests in 15 folders, with 161 automatic checks.
 - `PARCO_Local.postman_environment.json`: the server address and the demo login.
 
-The backend is the Python one in `C:\Flutter\parco_fuel_backend`. The same API also runs on the old Dart server in this `server` folder.
+The backend is the Python one in `C:\Flutter\petrolpump_flutter\backend`. The same API also runs on the old Dart server in this `server` folder.
 
 Each request has a **Tests** tab that checks the reply: the status code, the fields, the figures, the error message. Some requests also save values for the ones after them, such as the login token and a station, tank and nozzle id.
 
 ## Before you start
 
-1. **Start the server:** double-click `start_server.bat` in `C:\Flutter\parco_fuel_backend`, and leave its window open.
+1. **Start the server:** double-click `start_server.bat` in `C:\Flutter\petrolpump_flutter\backend`, and leave its window open.
 2. **Load the demo data**, if it isn't loaded yet. From that folder, run `.\.venv\Scripts\python.exe -m app.migrate --seed`.
 
 ## In Postman
@@ -58,7 +58,7 @@ Each request has a **Tests** tab that checks the reply: the status code, the fie
 
 A run adds a 100 L order, a staff member called *Postman Tester*, a *Postman Test Station* and a `postman-…@example.com` account. Folders 12–14 also give your first station the password `Station-Test-2026`. Folder 14 queues a 0.25 L pump test; when the AI sales agent runs, it flags it rather than saving a sale.
 
-To reset all of it, run this from `C:\Flutter\parco_fuel_backend`: `.\.venv\Scripts\python.exe -m app.migrate --remove-demo --seed`.
+To reset all of it, run this from `C:\Flutter\petrolpump_flutter\backend`: `.\.venv\Scripts\python.exe -m app.migrate --remove-demo --seed`.
 
 To run the same tests from a terminal instead of Postman, from the project root:
 

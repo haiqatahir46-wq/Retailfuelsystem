@@ -7,7 +7,7 @@ A Retail Fuel Management System (RFMS) for fuel station owners, built as a final
 | Part | Built with | Where |
 |---|---|---|
 | App (frontend) | Flutter, Dart | This repository |
-| Backend (API) | Python, FastAPI | Its own repository: **PARCO backend** (see below) |
+| Backend (API) | Python, FastAPI | The `backend/` folder of this repository (see below) |
 | Database | PostgreSQL (`fuelmanagementsystemdb`) | Set up by the backend's migrations |
 | Fast store | Redis Cloud | Sessions, the wrong-password lockout, cached reports, live pump readings |
 | Station device | A microcontroller at each gas station | Signs in with its station's own ID and password and sends pump readings and finished fills |
@@ -15,7 +15,7 @@ A Retail Fuel Management System (RFMS) for fuel station owners, built as a final
 
 The app never talks to the databases directly. It only talks to the backend over HTTP.
 
-**Backend repository:** PARCO backend, in its own GitHub repository (link to be added here). Its README covers setup and every endpoint. Its `AUDIT_REPORT.md` explains every calculation and the independent audit that checks them.
+**Backend:** the [`backend/`](backend/) folder of this repository. Its [README](backend/README.md) covers setup and every endpoint. Its `AUDIT_REPORT.md` explains every calculation and the independent audit that checks them.
 
 ## Status
 
@@ -34,9 +34,9 @@ The app never talks to the databases directly. It only talks to the backend over
 
 ## Running it
 
-**Quickest way:** double-click `start_all.bat` in this folder. It starts the backend in its own window (leave it open), waits until it's ready, then runs the app. The backend folder must sit next to this one, in `C:\Flutter`. Or do it by hand:
+**Quickest way:** double-click `start_all.bat` in this folder. It starts the backend in its own window (leave it open), waits until it's ready, then runs the app. Or do it by hand:
 
-1. **Start the backend.** In the backend repository, double-click `start_server.bat`, or follow its README. It serves the API on `http://localhost:8080`.
+1. **Start the backend.** In the `backend` folder, double-click `start_server.bat`, or follow its README. It serves the API on `http://localhost:8080`.
 2. **Run the app:**
 
    ```bash

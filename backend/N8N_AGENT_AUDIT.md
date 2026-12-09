@@ -127,7 +127,7 @@ Backend -> PostgreSQL: sale + Cash payment + stock-ledger row + lower tank level
 
 ## 7. How to run it again
 
-From `C:\Flutter\parco_fuel_backend`, with the server running (`start_server.bat`) and `AGENT_API_KEY` in `.env`:
+From `C:\Flutter\petrolpump_flutter\backend`, with the server running (`start_server.bat`) and `AGENT_API_KEY` in `.env`:
 
 ```powershell
 .\.venv\Scripts\python.exe n8n\test_n8n_agent.py     # end to end -> n8n/E2E_RESULTS.md (about 4 minutes)

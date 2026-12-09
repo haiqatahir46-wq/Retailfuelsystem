@@ -229,7 +229,7 @@ On 9 December the backups were finished and the database was given its own rules
 
 ## 7. How to run it again
 
-Run these from `C:\Flutter\parco_fuel_backend`, with the server running (`.\.venv\Scripts\python.exe -m app`).
+Run these from `C:\Flutter\petrolpump_flutter\backend`, with the server running (`.\.venv\Scripts\python.exe -m app`).
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest                 # unit tests

@@ -15,7 +15,7 @@ import 'support/fake_api_server.dart' show MemorySessionStore;
 ///   flutter test test/live_full_test.dart --dart-define=LIVE_API=http://localhost:8080
 ///
 /// It signs up a temporary owner, [_email], and works as them. Remove that
-/// owner before and after with, from C:\Flutter\parco_fuel_backend:
+/// owner before and after with, from C:\Flutter\petrolpump_flutter\backend:
 ///
 ///   .\.venv\Scripts\python.exe -m app.remove_test_owner app-live-test@example.com
 ///

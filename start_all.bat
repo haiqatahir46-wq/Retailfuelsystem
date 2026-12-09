@@ -3,16 +3,16 @@ rem One double-click for the whole PARCO Fuel System on this PC:
 rem   1. starts the Python server in its own window (keep that window open),
 rem   2. waits until the server answers,
 rem   3. runs the Flutter app.
-rem The server folder must sit next to this one (C:\Flutter\parco_fuel_backend).
+rem The server is the backend folder inside this one.
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 title PARCO Fuel System
-set "BACKEND_DIR=%~dp0..\parco_fuel_backend"
+set "BACKEND_DIR=%~dp0backend"
 set "HEALTH=http://127.0.0.1:8080/health"
 
 if not exist "%BACKEND_DIR%\start_server.bat" (
   echo Can't find the server folder: %BACKEND_DIR%
-  echo It should sit next to this app's folder, in C:\Flutter.
+  echo It should be the backend folder inside this app's folder.
   goto :end
 )
 

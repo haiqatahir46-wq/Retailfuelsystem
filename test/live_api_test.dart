@@ -5,7 +5,7 @@ import 'package:petrolpump_flutter/state/app_session.dart';
 
 /// The running API server to test against, e.g.
 ///   flutter test test/live_api_test.dart --dart-define=LIVE_API=http://localhost:8080
-/// with the backend running (`start_server.bat` in C:\Flutter\parco_fuel_backend)
+/// with the backend running (`start_server.bat` in C:\Flutter\petrolpump_flutter\backend)
 /// and the demo data loaded (`.venv\Scripts\python.exe -m app.migrate --seed`
 /// there). Skipped otherwise, so the normal
 /// test run never needs the network.

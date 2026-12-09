@@ -17,7 +17,7 @@ The numbers in the examples (litres, ids, tokens, PO numbers) **will be differen
 
 ### A1. Start the server
 
-1. Open the folder `C:\Flutter\parco_fuel_backend`.
+1. Open the folder `C:\Flutter\petrolpump_flutter\backend`.
 2. **Double-click `start_server.bat`.**
 3. A window opens. Wait for `PARCO Fuel System API (Python) on http://localhost:8080`, and **leave that window open** while you test.
 
@@ -28,7 +28,7 @@ To check it's running, open `http://localhost:8080/health` in your browser. It s
 In a terminal:
 
 ```
-cd C:\Flutter\parco_fuel_backend
+cd C:\Flutter\petrolpump_flutter\backend
 .\.venv\Scripts\python.exe -m app.migrate --remove-demo --seed
 ```
 
@@ -558,7 +558,7 @@ The same station ID and password also sign **people** in to the app: on the logi
 When a pump finishes a fill, the device sends it to the backend. It waits in Redis until the **AI sales agent** (Claude) finds its product and decides whether it is a real sale. A saved fill becomes a sale in PostgreSQL.
 
 ➜ **First:**
-1. Start the agent: in `C:\Flutter\parco_fuel_backend`, **double-click `start_agent.bat`** and leave its window open next to the server's. It needs `ANTHROPIC_API_KEY=...` in `.env`. Without a key, run this in a terminal **after** Test 51 instead: `.\.venv\Scripts\python.exe -m agent --no-ai --once` (a test mode without AI).
+1. Start the agent: in `C:\Flutter\petrolpump_flutter\backend`, **double-click `start_agent.bat`** and leave its window open next to the server's. It needs `ANTHROPIC_API_KEY=...` in `.env`. Without a key, run this in a terminal **after** Test 51 instead: `.\.venv\Scripts\python.exe -m agent --no-ai --once` (a test mode without AI).
 2. Test 43 signed the device out, so send **Test 37** again and save its token into `deviceToken`.
 
 In each test below, the **Body** block is what you type in. The **Expect** block is what comes back; don't paste it anywhere.
@@ -710,7 +710,7 @@ A code changes every 30 seconds. When a test says *the code your app shows*, typ
 
 This shows the server working over **https** from the internet, the way an owner in another country reaches it.
 
-➜ **First:** double-click `start_tunnel.bat` in `C:\Flutter\parco_fuel_backend` (the server must be running). Wait for an address like `https://word-word-word-word.trycloudflare.com`.
+➜ **First:** double-click `start_tunnel.bat` in `C:\Flutter\petrolpump_flutter\backend` (the server must be running). Wait for an address like `https://word-word-word-word.trycloudflare.com`.
 
 **Test 62: The server answers over https, but not the AI agent's routes**
 - `GET https://word-word-word-word.trycloudflare.com/health` (your address), **Auth:** none
@@ -758,12 +758,12 @@ The app's **Logs** tab saves a vehicle log entry: which vehicle (Self or Carriag
 
 ## Part C: afterwards
 
-These tests add a 100 L order, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password `Station-Test-2026`. You can change it any time from `C:\Flutter\parco_fuel_backend` with `.\.venv\Scripts\python.exe -m app.station_password 34`.
+These tests add a 100 L order, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password `Station-Test-2026`. You can change it any time from `C:\Flutter\petrolpump_flutter\backend` with `.\.venv\Scripts\python.exe -m app.station_password 34`.
 
 To reset everything to fresh demo data, run this:
 
 ```
-cd C:\Flutter\parco_fuel_backend
+cd C:\Flutter\petrolpump_flutter\backend
 .\.venv\Scripts\python.exe -m app.migrate --remove-demo --seed
 ```
 

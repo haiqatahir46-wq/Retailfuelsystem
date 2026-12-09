@@ -47,7 +47,7 @@ Every calculation is in one file, [app/calculations.py](app/calculations.py). [A
 
 To stop the server, press Ctrl+C or close the window.
 
-**In VS Code:** open this folder itself (File → Open Folder → `C:\Flutter\parco_fuel_backend`). It is a separate project, so it doesn't show up inside `petrolpump_flutter`'s window. The included `.vscode/settings.json` makes VS Code use the `.venv`, so imports resolve and the tests appear in the Testing panel.
+**In VS Code:** open this folder itself (File → Open Folder → `C:\Flutter\petrolpump_flutter\backend`). It is the backend folder of the app's repository; opened on its own, the included `.vscode/settings.json` makes VS Code use the `.venv`, so imports resolve and the tests appear in the Testing panel.
 
 **The packages are only in `.venv`.** Plain `python -m app` uses your main Python, which doesn't have them. Use `start_server.bat` or `.\.venv\Scripts\python.exe -m app`, from this folder.
 
@@ -56,7 +56,7 @@ To stop the server, press Ctrl+C or close the window.
 You need Python 3.11 or newer. `start_server.bat` does these steps for you.
 
 ```powershell
-cd C:\Flutter\parco_fuel_backend
+cd C:\Flutter\petrolpump_flutter\backend
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
@@ -70,7 +70,7 @@ The Dart backend's `server/.env` has the same settings, so you can copy that fil
 
 ## Commands
 
-Run these from `C:\Flutter\parco_fuel_backend`. `py` below stands for `.\.venv\Scripts\python.exe`.
+Run these from `C:\Flutter\petrolpump_flutter\backend`. `py` below stands for `.\.venv\Scripts\python.exe`.
 
 | Command | What it does |
 |---|---|

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PARCO Fuel System, a Retail Fuel Management System (RFMS) Flutter app for fuel station owners. It is a final-year project (FYP). The roadmap is in `RFMS_Trello_Milestones.txt`: Manager/Operator roles, three fuel grades (Petrol, Diesel, Hi-Octane), shifts, deliveries and a stock ledger.
 
-The app gets its data from a **Python (FastAPI) API server in its own repository, `C:\Flutter\parco_fuel_backend`**. That server stores the data in **PostgreSQL** (the existing `fuelmanagementsystemdb` database) and keeps sessions, caches and live pump readings in **Redis** (Redis Cloud). This replaces the milestone plan's Supabase. The app never talks to PostgreSQL or Redis directly.
+The app gets its data from a **Python (FastAPI) API server in this repository's `backend/` folder (`C:\Flutter\petrolpump_flutterackend`)**. That server stores the data in **PostgreSQL** (the existing `fuelmanagementsystemdb` database) and keeps sessions, caches and live pump readings in **Redis** (Redis Cloud). This replaces the milestone plan's Supabase. The app never talks to PostgreSQL or Redis directly.
 
 The backend also has an **AI sales agent**, an n8n workflow (`n8n/` there, `start_n8n.bat`, its routes in `app/agent_api.py`; needs `ANTHROPIC_API_KEY` in its `.env`), with a Python version in `agent/` as a backup. A station's device posts each finished fill to `POST /nozzles/<id>/fills`; the fill waits in a Redis stream until Claude decides it is a sale (or flags it), and the backend saves it with the product and price from its own records. The app needs no change for this: the sales it shows already come from PostgreSQL.
 
@@ -29,7 +29,7 @@ flutter run --dart-define=API_BASE_URL=http://192.168.1.20:8080  # a server othe
 flutter test test/live_api_test.dart --dart-define=LIVE_API=http://localhost:8080  # against the running server; skipped otherwise
 flutter test test/live_full_test.dart --dart-define=LIVE_API=http://localhost:8080 # every change the app makes, as a temporary owner; remove it before and after with py -m app.remove_test_owner app-live-test@example.com
 
-# the server: from C:\Flutter\parco_fuel_backend (see its README.md); py = .\.venv\Scripts\python.exe
+# the server: from backend\ (see backend\README.md); py = .\.venv\Scripts\python.exe
 start_server.bat                     # double-click: sets up .venv, frees port 8080, starts the API
 py -m app.check                      # test PostgreSQL + Redis, report missing tables/columns (changes nothing)
 py -m app.migrate --seed             # apply migrations/, load the demo data (owner@parco.example / demo1234)
