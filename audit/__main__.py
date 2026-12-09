@@ -27,6 +27,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -96,6 +99,20 @@ def error_of(response: httpx.Response) -> str | None:
 
 def parse_utc(text: str | None) -> datetime | None:
     return None if text is None else datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def sha256_hex(text: str) -> str:
+    """What Redis must hold instead of a sign-in token."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def authenticator_code(secret: str, step: int) -> str:
+    """The 6-digit code an authenticator app shows for a 30-second step
+    (RFC 6238 / RFC 4226), written here apart from app/totp.py."""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    mac = hmac.new(key, step.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = mac[-1] & 15
+    return f"{(int.from_bytes(mac[offset:offset + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
 # ---- Report period rows, built independently ---------------------------------------
@@ -569,6 +586,98 @@ async def section_a(rep: Report, con: asyncpg.Connection, now: datetime) -> None
     rep.check("A22", "Measured tank dips agree with the book stock (within 1% of capacity)", not big,
               detail + examples(big), otherwise=WARN)
 
+    # A23 -- every foreign key has an index that starts with its column(s), so
+    # finding (or checking for) a parent's rows doesn't read the whole table
+    keys = await con.fetch(
+        """SELECT c.conrelid::regclass::text AS tbl, pg_get_constraintdef(c.oid) AS def,
+                  EXISTS (SELECT 1 FROM pg_index i
+                          WHERE i.indrelid = c.conrelid
+                            AND (i.indkey::int2[])[0:array_length(c.conkey, 1) - 1] = c.conkey) AS indexed
+           FROM pg_constraint c
+           WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace
+           ORDER BY 1, 2""")
+    unindexed = [f"{k['tbl']} {k['def'].split(' REFERENCES')[0]}" for k in keys if not k["indexed"]]
+    rep.check("A23", "Every foreign key has an index (lookups and deletes don't read the whole table)",
+              not unindexed, f"{len(keys)} foreign keys; {len(unindexed)} without an index.{examples(unindexed)}",
+              otherwise=WARN)
+
+    await check_database_rules(rep, con)
+
+
+async def check_database_rules(rep: Report, con: asyncpg.Connection) -> None:
+    """A24: the database itself refuses broken rows (migration 006). Each bad
+    row is tried inside a transaction that is always rolled back, so nothing
+    is kept, and each must be refused by its own rule, named in the error."""
+    a = await con.fetchrow(
+        """SELECT n.nozzle_id, n.pump_id, n.tank_id, p.station_id FROM nozzles n
+           JOIN pumps p ON p.pump_id = n.pump_id ORDER BY n.nozzle_id LIMIT 1""")
+    b = await con.fetchrow(
+        """SELECT t.tank_id, t.station_id FROM tanks t WHERE t.station_id <> $1 ORDER BY t.tank_id LIMIT 1""",
+        a["station_id"]) if a else None
+    ledger = await con.fetchrow("SELECT reference_type, reference_id FROM stock_ledger LIMIT 1")
+    open_price = await con.fetchrow("SELECT product_id FROM price_history WHERE effective_to IS NULL LIMIT 1")
+    staff = await con.fetchval("SELECT employee_id FROM employees LIMIT 1")
+
+    # (what, SQL, args, the rule that must refuse it: a constraint name or words of the trigger's message)
+    tries: list[tuple[str, str, tuple, str]] = []
+    if a:
+        tries += [
+            ("a log entry for the fuel \"Petrool\"",
+             "INSERT INTO vehicle_transactions (station_id, fuel_type, status) VALUES ($1, 'Petrool', 'pending')",
+             (a["station_id"],), "vehicle_transactions_fuel_type_fkey"),
+            ("a log entry for a \"truck\"",
+             "INSERT INTO vehicle_transactions (station_id, fuel_type, status, vehicle_type) "
+             "VALUES ($1, 'Petrol', 'pending', 'truck')", (a["station_id"],), "vehicle_transactions_vehicle_type_check"),
+            ("a delivery that takes fuel out",
+             "INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id) "
+             "VALUES ($1, -5, 'delivery', -1)", (a["tank_id"],), "stock_ledger_direction_check"),
+        ]
+        if staff:
+            tries.append(("a stock correction of 0 litres",
+                          "INSERT INTO stock_adjustments (tank_id, adjusted_by, adjustment_liters, reason) "
+                          "VALUES ($1, $2, 0, 'audit')", (a["tank_id"], staff), "stock_adjustments_not_zero"))
+    if ledger:
+        tries.append(("the same sale or delivery in the ledger twice",
+                      "INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id) "
+                      "SELECT tank_id, change_liters, reference_type, reference_id FROM stock_ledger "
+                      "WHERE reference_type = $1 AND reference_id = $2", (ledger["reference_type"], ledger["reference_id"]),
+                      "stock_ledger_one_row_per_source"))
+    if open_price:
+        tries.append(("a second current price for one grade",
+                      "INSERT INTO price_history (product_id, price, effective_from) VALUES ($1, 1, localtimestamp)",
+                      (open_price["product_id"],), "price_history_one_open_per_product"))
+    if a and b:
+        tries += [
+            ("a sale filed under another station than its nozzle's",
+             "INSERT INTO sales (station_id, nozzle_id, liters, unit_price, total_amount) VALUES ($1, $2, 1, 1, 1)",
+             (b["station_id"], a["nozzle_id"]), "at another station"),
+            ("an order for another station's tank",
+             "INSERT INTO purchase_orders (station_id, tank_id, po_number, liters_ordered) "
+             "VALUES ($1, $2, 'PO-2099-99999', 1)", (a["station_id"], b["tank_id"]), "at another station"),
+            ("a nozzle drawing from another station's tank",
+             "INSERT INTO nozzles (pump_id, tank_id, nozzle_number) VALUES ($1, $2, 99)",
+             (a["pump_id"], b["tank_id"]), "at another station"),
+        ]
+
+    let_in, wrong_rule = [], []
+    outer = con.transaction()
+    await outer.start()
+    try:
+        for what, sql, args, rule in tries:
+            try:
+                async with con.transaction():  # a savepoint: a refusal undoes only this try
+                    await con.execute(sql, *args)
+                let_in.append(what)
+            except asyncpg.IntegrityConstraintViolationError as error:
+                if rule not in (error.constraint_name or "") and rule not in str(error):
+                    wrong_rule.append(f"{what}: refused by {error.constraint_name or error}, not {rule}")
+    finally:
+        await outer.rollback()  # nothing tried here is ever kept
+    rep.check("A24", "The database itself refuses broken rows (wrong fuel, double-counted stock, another station's "
+                     "nozzle or tank...)", not let_in and not wrong_rule,
+              f"{len(tries)} kinds of broken row tried (and rolled back); {len(tries) - len(let_in) - len(wrong_rule)} "
+              f"refused by their own rule.{examples(let_in + wrong_rule, 9)}")
+
 
 # ---- B. The API's figures -----------------------------------------------------------------
 
@@ -608,9 +717,11 @@ async def section_b(rep: Report, con, redis: Redis, http: httpx.AsyncClient, arg
         owner = r.json()["owner"]
         owner_id = int(owner["id"])
         me = (await http.get("/me", headers=auth)).json()
-        row = await con.fetchrow("SELECT full_name, email FROM users WHERE user_id = $1", owner_id)
+        row = await con.fetchrow("SELECT full_name, email, two_step_enabled, created_at::date AS since FROM users "
+                                 "WHERE user_id = $1", owner_id)
         rep.check("B1", "/me is the signed-in owner's own record",
-                  me == {"id": str(owner_id), "name": row["full_name"], "email": row["email"]},
+                  me == {"id": str(owner_id), "name": row["full_name"], "email": row["email"],
+                         "since": row["since"].isoformat(), "twoStep": row["two_step_enabled"]},
                   f"API {me}; database {dict(row)}.")
 
         api_stations = (await http.get("/stations", headers=auth)).json()
@@ -917,11 +1028,13 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
         owner_id = int(body["owner"]["id"])
         auth = {"Authorization": f"Bearer {token}"}
         user = await con.fetchrow(
-            "SELECT role, password_hash, crypt($2, password_hash) = password_hash AS matches FROM users WHERE user_id = $1",
+            "SELECT role, password_hash, crypt($2, password_hash) = password_hash AS matches, created_at::date AS since "
+            "FROM users WHERE user_id = $1",
             owner_id, password)
         stations = (await http.get("/stations", headers=auth)).json()
         station_ids = [int(s["id"]) for s in stations]
-        ok = (set(body) == {"token", "owner"} and set(body["owner"]) == {"id", "name", "email"}
+        ok = (set(body) == {"token", "owner"} and set(body["owner"]) == {"id", "name", "email", "since"}
+              and body["owner"]["since"] == user["since"].isoformat()
               and user["role"] == "owner" and user["password_hash"] != password and user["matches"]
               and [(s["name"], s["status"]) for s in stations] == [("Audit Station", "active"), ("Station 2", "pending")])
         rep.check("C2", "Sign-up: owner created, password stored only as bcrypt, signup stations made", ok,
@@ -929,11 +1042,13 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                   f"hash matches the password: {user['matches']}; stations: "
                   + ", ".join(f"{s['name']} ({s['status']})" for s in stations) + ".")
 
-        ttl = await redis.ttl(f"session:{token}")
-        stored = await redis.get(f"session:{token}")
-        rep.check("C3", "The session is in Redis under session:<token> for 7 days",
-                  stored == str(owner_id) and 7 * 86400 - 120 <= ttl <= 7 * 86400,
-                  f"Value {stored} (owner {owner_id}), TTL {ttl} s (7 days = 604,800 s); token is "
+        ttl = await redis.ttl(f"session:{sha256_hex(token)}")
+        stored = await redis.get(f"session:{sha256_hex(token)}")
+        plain = await redis.exists(f"session:{token}")
+        rep.check("C3", "The session is in Redis for 7 days, under the token's SHA-256, never the token itself",
+                  stored == str(owner_id) and 7 * 86400 - 120 <= ttl <= 7 * 86400 and plain == 0,
+                  f"session:<SHA-256> holds {stored} (owner {owner_id}), TTL {ttl} s (7 days = 604,800 s); "
+                  f"a key with the token itself: {'none' if plain == 0 else 'FOUND'}; the token is "
                   f"{len(token)} hex characters.")
 
         # C4 -- a new station
@@ -1199,8 +1314,8 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
         good_login = await http.post("/device/login", json={"stationId": str(sid), "password": station_pw})
         device_token = good_login.json().get("token", "") if good_login.status_code == 200 else ""
         device = {"Authorization": f"Bearer {device_token}"}
-        device_ttl = await redis.ttl(f"device-session:{device_token}")
-        listed = bool(await redis.sismember(f"device-sessions:{sid}", device_token))
+        device_ttl = await redis.ttl(f"device-session:{sha256_hex(device_token)}")
+        listed = bool(await redis.sismember(f"device-sessions:{sid}", sha256_hex(device_token)))
         lock_station = station_ids[0]  # the signup station, which has no password
         lock_codes = [(await http.post("/device/login", json={"stationId": str(lock_station), "password": "wrong"})
                        ).status_code for _ in range(6)]
@@ -1256,6 +1371,288 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
                   f"old password -> {old_password.status_code}; new one -> {new_login.status_code}; logout -> "
                   f"{device_out.status_code}, then -> {after_out.status_code}.")
 
+        # C24 -- people sign in to the app with the station's id and
+        # password too: the session sees that station only, and the
+        # owner-only routes refuse it. (Numbered after C23, which was taken.)
+        current_pw = station_pw + "-2"
+        st_bad = await http.post("/auth/station-login", json={"stationId": str(sid), "password": "wrong-password"})
+        st_login = await http.post("/auth/station-login", json={"stationId": str(sid), "password": current_pw})
+        st_token = st_login.json().get("token", "") if st_login.status_code == 200 else ""
+        st = {"Authorization": f"Bearer {st_token}"}
+        st_value = await redis.get(f"session:{sha256_hex(st_token)}") if st_token else None
+        st_email = st_login.json().get("owner", {}).get("email") if st_login.status_code == 200 else None
+        st_listed = [x["id"] for x in (await http.get("/stations", headers=st)).json()] if st_token else []
+        reads = ("tanks", "nozzles", "sales", "summary", "purchase-orders", "vehicle-logs")
+        own_reads = [(await http.get(f"/stations/{sid}/{p}", headers=st)).status_code for p in reads]
+        other_reads = [(await http.get(f"/stations/{sid2}/{p}", headers=st)).status_code for p in reads]
+        other_tank = (await http.get(f"/stations/{sid2}/tanks", headers=auth)).json()[0]
+        other_set = await http.put(f"/tanks/{other_tank['id']}/threshold", headers=st, json={"litres": 1000})
+        other_kept = same(await con.fetchval("SELECT low_stock_threshold FROM tanks WHERE tank_id = $1",
+                                             int(other_tank["id"])), other_tank["threshold"])
+        stations_before = await con.fetchval("SELECT count(*) FROM stations WHERE owner_id = $1", owner_id)
+        owner_only = [(await http.request(method, path, headers=st, json=body)).status_code for method, path, body in (
+            ("POST", "/stations", {"name": "Audit X", "nozzleCounts": {"Petrol": 1}, "capacities": {"Petrol": 1000}}),
+            ("PATCH", f"/stations/{sid}", {"location": "Hijacked"}),
+            ("PUT", f"/stations/{sid}/device-password", {"password": "hijacked-pass"}),
+            ("GET", "/staff", None))]
+        stations_after = await con.fetchval("SELECT count(*) FROM stations WHERE owner_id = $1", owner_id)
+        still_current = await http.post("/auth/station-login", json={"stationId": str(sid), "password": current_pw})
+        if still_current.status_code == 200:
+            await http.post("/auth/logout", headers={"Authorization": f"Bearer {still_current.json()['token']}"})
+        changed_again = await http.put(f"/stations/{sid}/device-password", headers=auth,
+                                       json={"password": station_pw + "-3"})
+        st_after = await http.get("/stations", headers=st)
+        owner_after = await http.get("/stations", headers=auth)
+        rep.check("C24", "Signing in to the app with a station's ID and password opens that station only",
+                  (st_bad.status_code, error_of(st_bad)) == (401, "Wrong station ID or password.")
+                  and st_login.status_code == 200 and st_email == "" and st_value == f"{owner_id}:{sid}"
+                  and st_listed == [str(sid)] and own_reads == [200] * len(reads)
+                  and other_reads == [404] * len(reads) and other_set.status_code == 404 and other_kept
+                  and owner_only == [403] * 4 and stations_after == stations_before
+                  and still_current.status_code == 200
+                  and changed_again.status_code == 204 and st_after.status_code == 401
+                  and owner_after.status_code == 200,
+                  f"Wrong password -> {st_bad.status_code}; right one -> {st_login.status_code} (owner's email sent: "
+                  f"\"{st_email}\"; Redis holds owner:station \"{st_value}\"); it lists stations {st_listed}; its "
+                  f"own station's 6 reads -> {own_reads}; the same owner's other station -> {other_reads}, that "
+                  f"station's tank threshold -> {other_set.status_code} (unchanged: {other_kept}); add station, edit "
+                  f"station, station password, staff -> {owner_only}; the owner changing the station password signs "
+                  f"it out -> {st_after.status_code}, the owner stays signed in -> {owner_after.status_code}.")
+
+        # C25 -- a finished fill joins the AI sales agent's queue (the Redis
+        # stream pump-fills), for the station's own nozzles only. The agent
+        # itself isn't run here: A1-A6 check every sale it has saved.
+        fill_login = await http.post("/device/login", json={"stationId": str(sid), "password": station_pw + "-3"})
+        filler = {"Authorization": f"Bearer {fill_login.json().get('token', '')}"}
+        sent_at = datetime.now(timezone.utc)
+        queued = await http.post(f"/nozzles/{own_ids[0]}/fills", headers=filler, json={"litres": 12.345})
+        fill_id = queued.json().get("fillId", "") if queued.status_code == 202 else ""
+        entry = await redis.xrange("pump-fills", min=fill_id, max=fill_id) if fill_id else []
+        fields = entry[0][1] if entry else {}
+        try:
+            ended = datetime.fromisoformat(fields.get("endedAt", "").replace("Z", "+00:00"))
+            ended_ok = fields["endedAt"].endswith("Z") and abs((ended - sent_at).total_seconds()) < 60
+        except ValueError:
+            ended_ok = False
+        length_before = await redis.xlen("pump-fills")
+        foreign_fill = await http.post(f"/nozzles/{foreign_nozzle}/fills", headers=filler, json={"litres": 5})
+        bad_fills = [(await http.post(f"/nozzles/{own_ids[0]}/fills", headers=filler, json={"litres": v})).status_code
+                     for v in (0, 0.004, -1, "12")]
+        length_after = await redis.xlen("pump-fills")
+        decisions = await http.get(f"/stations/{sid}/fills", headers=auth)
+        decisions_body = decisions.json() if decisions.status_code == 200 else {}
+        device_reads = await http.get(f"/stations/{sid}/fills", headers=filler)
+        others_fills = (await http.get(f"/stations/{other['station_id']}/fills", headers=auth)).status_code \
+            if other is not None else 404
+        # Take the audit's fill off the queue again, so a running agent doesn't spend a Claude call on it.
+        if fill_id:
+            await redis.xdel("pump-fills", fill_id)
+        await http.post("/device/logout", headers=filler)
+        rep.check("C25", "A finished fill joins the AI sales agent's queue, for the station's own nozzles only",
+                  fill_login.status_code == 200 and queued.status_code == 202
+                  and fields.get("nozzleId") == own_ids[0] and fields.get("litres") == str(r2(D("12.345")))
+                  and ended_ok and (foreign_fill.status_code, error_of(foreign_fill)) == (404, "Nozzle not found.")
+                  and bad_fills == [422] * 4 and length_after == length_before
+                  and isinstance(decisions_body.get("agentRunning"), bool)
+                  # [] unless a running agent was quick enough to decide the audit's fill already
+                  and isinstance(decisions_body.get("fills"), list)
+                  and all(f.get("nozzleId") == own_ids[0] for f in decisions_body["fills"])
+                  and device_reads.status_code == 401 and others_fills == 404,
+                  f"12.345 L from the station's device -> {queued.status_code}; queued in Redis as nozzle "
+                  f"{fields.get('nozzleId')}, {fields.get('litres')} L, ended at {fields.get('endedAt')} (now: "
+                  f"{ended_ok}); the same owner's other station's nozzle -> {foreign_fill.status_code}; 0, 0.004, "
+                  f"-1 and \"12\" litres -> {bad_fills}; queue length unchanged by those: "
+                  f"{length_after == length_before}; the owner's list of decisions -> {decisions.status_code} "
+                  f"(agent running: {decisions_body.get('agentRunning')}); the device's token on it -> "
+                  f"{device_reads.status_code}; another owner's station -> {others_fills}.")
+
+        # C26 -- the routes the AI agent built in n8n uses (/agent/...). They
+        # need AGENT_API_KEY, take the fill from the queue (never from the
+        # request), refuse a fill bigger than the tank, and record a flag.
+        # The audit's station's tanks are empty, so no sale can be made here;
+        # A1-A6 check every sale the agent has made.
+        agent_key = load_settings().agent_api_key
+        off = await http.post("/agent/fills/claim")
+        if not agent_key:
+            rep.add("C26", "The n8n agent's routes need its key, and take each fill from the queue",
+                    PASS if (off.status_code, error_of(off)) == (503, "The agent API is off. Set AGENT_API_KEY in .env.")
+                    else FAIL,
+                    f"AGENT_API_KEY isn't set, so the routes are off: claim -> {off.status_code}. Set the key "
+                    f"(start_n8n.bat does) and restart the server to check them fully.")
+        else:
+            agent = {"X-Agent-Key": agent_key}
+            keyless = [(await http.post("/agent/fills/claim", headers=h)).status_code
+                       for h in ({}, {"X-Agent-Key": "wrong-key"}, auth)]
+            agent_login = await http.post("/device/login", json={"stationId": str(sid), "password": station_pw + "-3"})
+            pump = {"Authorization": f"Bearer {agent_login.json().get('token', '')}"}
+            queued2 = await http.post(f"/nozzles/{own_ids[0]}/fills", headers=pump, json={"litres": 12.5})
+            fid = queued2.json().get("fillId", "") if queued2.status_code == 202 else "0-0"
+            refused = await http.post(f"/agent/fills/{fid}/save", headers=agent,
+                                      json={"reason": "Audit: an ordinary fill.", "litres": 1, "total": 1})
+            sales_made = await con.fetchval("SELECT count(*) FROM sales WHERE station_id = $1", sid)
+            missing = await http.post("/agent/fills/1-0/flag", headers=agent, json={"reason": "Audit."})
+            flagged = await http.post(f"/agent/fills/{fid}/flag", headers=agent,
+                                      json={"reason": "Audit: more than the tank holds.", "model": "audit"})
+            row = await con.fetchrow(
+                "SELECT decision, reason, liters, product, model, sale_id FROM pump_fills WHERE stream_id = $1", fid)
+            product = (await http.get(f"/stations/{sid}/nozzles", headers=auth)).json()[0]["fuelName"]
+            twice = await http.post(f"/agent/fills/{fid}/flag", headers=agent, json={"reason": "Audit again."})
+            finished = await http.post(f"/agent/fills/{fid}/finish", headers=agent)
+            pending = await redis.xpending_range("pump-fills", "sales-agent", min=fid, max=fid, count=1)
+            await redis.xdel("pump-fills", fid)
+            await http.post("/device/logout", headers=pump)
+            refused_text = error_of(refused)
+            rep.check("C26", "The n8n agent's routes need its key, and take each fill from the queue",
+                      keyless == [401] * 3 and queued2.status_code == 202
+                      and refused.status_code == 409
+                      and refused_text.startswith("Not saved: the tank holds only ")
+                      and "12.50 L fill" in refused_text and sales_made == 0
+                      and (missing.status_code, error_of(missing)) == (404, "Fill not found.")
+                      and flagged.status_code == 200 and row is not None and row["decision"] == "flagged"
+                      and row["liters"] == D("12.50") and row["product"] == product and row["sale_id"] is None
+                      and row["model"] == "audit" and twice.status_code == 409
+                      and finished.status_code == 200 and finished.json().get("flaggedNow") is False
+                      and not pending,
+                      f"No key, a wrong key, an owner's token -> {keyless}; a 12.5 L fill on the audit's empty tank: "
+                      f"save (sent with litres 1 and total 1) -> {refused.status_code} \"{refused_text}\", sales "
+                      f"made: {sales_made}; an unknown fill -> {missing.status_code}; flag -> {flagged.status_code}, "
+                      f"saved as {dict(row) if row else None} (product of that nozzle: {product}); flag again -> "
+                      f"{twice.status_code}; finish -> {finished.json() if finished.status_code == 200 else finished.status_code}; "
+                      f"left pending in Redis: {len(pending)}.")
+
+        # C27 -- two-step login, on the audit's temporary owner: turned on with
+        # a code, then needed after the password; each code works once. The
+        # codes are made by this audit's own authenticator_code().
+        two_step_title = "Two-step login: turned on with a code, then needed after the password; a code works once"
+        setup = await http.post("/auth/two-step/setup", headers=auth)
+        if setup.status_code != 200:
+            rep.add("C27", two_step_title, FAIL,
+                    f"Setup -> {setup.status_code} \"{error_of(setup)}\" (TWO_STEP_KEY must be in .env, and the server "
+                    f"restarted after).")
+        else:
+            secret = setup.json().get("secret", "")
+            uri = setup.json().get("otpauthUri", "")
+            stored_2s = await con.fetchrow(
+                """SELECT two_step_enabled, position($2::bytea IN two_step_pending) AS plain_at
+                   FROM users WHERE user_id = $1""", owner_id, secret.encode())
+            wrong_enable = await http.post("/auth/two-step/enable", headers=auth, json={"code": "000000"})
+            enable_step = int(time.time() // 30)
+            enable_code = authenticator_code(secret, enable_step)
+            enabled = await http.post("/auth/two-step/enable", headers=auth, json={"code": enable_code})
+            after_2s = await con.fetchrow(
+                """SELECT two_step_enabled, two_step_secret IS NOT NULL AS has_secret,
+                          two_step_pending IS NULL AS no_pending FROM users WHERE user_id = $1""", owner_id)
+            first = await http.post("/auth/login", json={"email": email, "password": password})
+            ticket = first.json().get("ticket", "") if first.status_code == 200 else ""
+            ticket_ttl = await redis.ttl(f"two-step-ticket:{sha256_hex(ticket)}") if ticket else -2
+            wrong_code = await http.post("/auth/login/two-step", json={"ticket": ticket, "code": "000000"})
+            reused = await http.post("/auth/login/two-step", json={"ticket": ticket, "code": enable_code})
+            second = await http.post("/auth/login/two-step",
+                                     json={"ticket": ticket, "code": authenticator_code(secret, enable_step + 1)})
+            new_token = second.json().get("token", "") if second.status_code == 200 else ""
+            me = await http.get("/me", headers={"Authorization": f"Bearer {new_token or 'none'}"})
+            spent = await http.post("/auth/login/two-step",
+                                    json={"ticket": ticket, "code": authenticator_code(secret, enable_step + 1)})
+            rep.check("C27", two_step_title,
+                      len(secret) == 32 and uri.startswith("otpauth://totp/") and f"secret={secret}" in uri
+                      and stored_2s["two_step_enabled"] is False and stored_2s["plain_at"] == 0
+                      and wrong_enable.status_code == 422 and enabled.status_code == 200
+                      and after_2s["two_step_enabled"] and after_2s["has_secret"] and after_2s["no_pending"]
+                      and first.status_code == 200 and first.json().get("twoStepRequired") is True
+                      and "token" not in first.json() and 0 < ticket_ttl <= 300
+                      and wrong_code.status_code == 401 and reused.status_code == 401
+                      and second.status_code == 200 and len(new_token) == 64
+                      and me.status_code == 200 and me.json().get("twoStep") is True
+                      and (spent.status_code, error_of(spent))
+                      == (401, "This sign-in has expired. Enter your email and password again."),
+                      f"Setup gave a {len(secret)}-character secret and an otpauth:// link; stored encrypted (the "
+                      f"secret's text found in the column: {stored_2s['plain_at'] != 0}), not on yet: "
+                      f"{not stored_2s['two_step_enabled']}; a wrong code -> {wrong_enable.status_code}; the right "
+                      f"code -> {enabled.status_code}, on: {after_2s['two_step_enabled']}. Signing in: the password "
+                      f"alone -> {first.status_code} with a ticket and no token, kept {ticket_ttl} s; a wrong code -> "
+                      f"{wrong_code.status_code}; the code already used to turn it on -> {reused.status_code}; the "
+                      f"next 30 seconds' code -> {second.status_code} and a working token (/me -> {me.status_code}, "
+                      f"twoStep {me.json().get('twoStep') if me.status_code == 200 else '-'}); the same ticket again "
+                      f"-> {spent.status_code}.")
+
+        # C28 -- going online through the Cloudflare tunnel: no sign-in token
+        # sits in Redis as it is, and the n8n agent's routes don't answer a
+        # request that came through the tunnel (Cloudflare adds CF-Connecting-IP).
+        plain_tokens = [t for t in (token, st_token, device_token) if t]
+        plain_keys = [k for t in plain_tokens for k in (f"session:{t}", f"device-session:{t}")
+                      if await redis.exists(k)]
+        plain_members = [s for s in (f"station-sessions:{sid}", f"device-sessions:{sid}") for t in plain_tokens
+                         if await redis.sismember(s, t)]
+        tunnel = {"CF-Connecting-IP": "203.0.113.9"}
+        if agent_key:
+            tunnel["X-Agent-Key"] = agent_key
+        via_tunnel = [(await http.post(p, headers=tunnel, json={"reason": "audit"})).status_code
+                      for p in ("/agent/fills/claim", "/agent/fills/0-0/save", "/agent/fills/0-0/finish")]
+        local = await http.post("/agent/fills/0-0/finish", headers={"X-Agent-Key": agent_key} if agent_key else {})
+        rep.check("C28", "Redis holds no sign-in token as it is, and the n8n routes can't be reached through the tunnel",
+                  not plain_keys and not plain_members and via_tunnel == [404] * 3
+                  and local.status_code == (404 if agent_key else 503),
+                  f"{len(plain_tokens)} tokens of this audit looked for as Redis keys and set members: "
+                  f"{len(plain_keys) + len(plain_members)} found{examples(plain_keys + plain_members)}. The n8n "
+                  f"routes through the tunnel (claim, save, finish) -> {via_tunnel}; the same finish from this PC -> "
+                  f"{local.status_code} \"{error_of(local)}\".")
+
+        # C29 -- the app's Logs tab: Save Log stores the entry for the
+        # station's own nozzle only, with the amount = litres x the price in
+        # effect now (worked out here from price_history on its own).
+        log_nozzle = (await http.get(f"/stations/{sid}/nozzles", headers=auth)).json()[0]
+        log_fuel = log_nozzle["fuelName"]
+        log_price = D(str(await con.fetchval(
+            """SELECT COALESCE(
+                   (SELECT ph.price FROM price_history ph JOIN fuel_products fp ON fp.product_id = ph.product_id
+                    WHERE fp.name = $1 AND ph.effective_from <= localtimestamp
+                      AND (ph.effective_to IS NULL OR localtimestamp < ph.effective_to)
+                    ORDER BY ph.effective_from DESC LIMIT 1),
+                   (SELECT current_price FROM fuel_products WHERE name = $1))""", log_fuel)))
+        log_body = {"vehicle": "self", "fuelType": log_fuel, "nozzleId": log_nozzle["id"], "litres": 33.335,
+                    "status": "completed"}
+        logs_before = await con.fetchval("SELECT count(*) FROM vehicle_transactions WHERE station_id = $1", sid)
+        logged = await http.post(f"/stations/{sid}/vehicle-logs", headers=auth, json=log_body)
+        log_id = int(logged.json()["id"]) if logged.status_code == 201 else 0
+        log_row = await con.fetchrow(
+            """SELECT station_id, nozzle_id, fuel_type, liters, amount, vehicle_type, status
+               FROM vehicle_transactions WHERE id = $1""", log_id)
+        want_litres = r2(D("33.335"))
+        want_amount = r2(want_litres * log_price)
+        log_audited = await con.fetchval(
+            "SELECT count(*) FROM audit_log WHERE table_name = 'vehicle_transactions' AND record_id = $1", log_id)
+        listed_first = (await http.get(f"/stations/{sid}/vehicle-logs", headers=auth)).json()[:1]
+        pending_log = await http.post(f"/stations/{sid}/vehicle-logs", headers=auth,
+                                      json={**log_body, "status": "pending", "litres": None})
+        other_fuel = next(g for g in ("Petrol", "Diesel", "Hi-Octane") if g != log_fuel)
+        refusals = [
+            await http.post(f"/stations/{sid}/vehicle-logs", headers=auth, json={**log_body, "fuelType": other_fuel}),
+            await http.post(f"/stations/{sid}/vehicle-logs", headers=auth,
+                            json={**log_body, "nozzleId": foreign_nozzle, "fuelType": "Diesel"}),
+        ] + [await http.post(f"/stations/{sid}/vehicle-logs", headers=auth, json={**log_body, "litres": v})
+             for v in (0, 0.004, -1, "5", 50000.01)]
+        refusal_codes = [x.status_code for x in refusals]
+        others_log = (await http.post(f"/stations/{other['station_id']}/vehicle-logs", headers=auth,
+                                      json=log_body)).status_code if other is not None else 404
+        logs_after = await con.fetchval("SELECT count(*) FROM vehicle_transactions WHERE station_id = $1", sid)
+        rep.check("C29", "Save Log (the app's Logs tab) stores the entry for the station's own nozzle, priced by the server",
+                  logged.status_code == 201 and log_row is not None
+                  and (log_row["station_id"], str(log_row["nozzle_id"]), log_row["fuel_type"], log_row["vehicle_type"],
+                       log_row["status"]) == (sid, log_nozzle["id"], log_fuel, "self", "completed")
+                  and log_row["liters"] == want_litres and log_row["amount"] == want_amount
+                  and same(logged.json().get("amount"), want_amount) and log_audited == 1
+                  and [x.get("id") for x in listed_first] == [str(log_id)]
+                  and pending_log.status_code == 201 and pending_log.json().get("litres") is None
+                  and refusal_codes == [422, 404, 422, 422, 422, 422, 422]
+                  and error_of(refusals[1]) == "Nozzle not found." and others_log == 404
+                  and logs_after == logs_before + 2,
+                  f"33.335 L of {log_fuel} -> {logged.status_code}, saved as {log_row['liters'] if log_row else '-'} L "
+                  f"and Rs {log_row['amount'] if log_row else '-'} (want {want_litres} x {log_price} = {want_amount}), "
+                  f"in the audit log: {log_audited == 1}, listed first: {bool(listed_first)}; pending without litres -> "
+                  f"{pending_log.status_code}; another fuel, the other station's nozzle, litres 0 / 0.004 / -1 / \"5\" / "
+                  f"50,000.01 -> {refusal_codes}; another owner's station -> {others_log}; rows added: "
+                  f"{logs_after - logs_before}.")
+
         # C21 -- many pumps reporting at the same moment. Redis Cloud caps
         # open connections (30 on the free plan); a server that opened one
         # per request would hit it and fail every request.
@@ -1275,7 +1672,7 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
 
         # C22 -- logout
         out = await http.post("/auth/logout", headers=auth)
-        gone = await redis.exists(f"session:{token}") == 0
+        gone = await redis.exists(f"session:{sha256_hex(token)}") == 0
         after = await http.get("/me", headers=auth)
         rep.check("C22", "Logout deletes the session from Redis; the token stops working at once",
                   out.status_code == 204 and gone and after.status_code == 401,
@@ -1288,6 +1685,7 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
             async with con.transaction():
                 stations_of = "SELECT id FROM stations WHERE owner_id = $1"
                 await con.execute(f"DELETE FROM purchase_orders WHERE station_id IN ({stations_of})", owner_id)
+                await con.execute(f"DELETE FROM vehicle_transactions WHERE station_id IN ({stations_of})", owner_id)
                 await con.execute(f"""DELETE FROM nozzles WHERE pump_id IN
                                       (SELECT pump_id FROM pumps WHERE station_id IN ({stations_of}))""", owner_id)
                 await con.execute(f"DELETE FROM pumps WHERE station_id IN ({stations_of})", owner_id)
@@ -1299,7 +1697,8 @@ async def section_c(rep: Report, con, redis: Redis, http: httpx.AsyncClient) -> 
             device_keys = []
             for s in station_ids:
                 device_keys += [f"device-session:{t}" for t in await redis.smembers(f"device-sessions:{s}")]
-                device_keys += [f"device-sessions:{s}", f"device-login-fail:{s}"]
+                device_keys += [f"session:{t}" for t in await redis.smembers(f"station-sessions:{s}")]
+                device_keys += [f"device-sessions:{s}", f"station-sessions:{s}", f"device-login-fail:{s}"]
             keys = nozzle_keys + device_keys + [f"sales:v2:{s}:{p}" for s in station_ids for p in PERIODS] + [
                 f"login-fail:{lock_email.lower()}"]
             await redis.delete(*keys)

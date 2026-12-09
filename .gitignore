@@ -1,5 +1,14 @@
 # Secrets: the database password and the Redis URL live here.
 .env
+# The ESP32's Wi-Fi and station passwords (copy config.example.h to make it).
+devices/station_gateway/config.h
+# n8n's own data: its database, with the Claude and agent keys (encrypted), and run history.
+n8n/data/
+n8n/data-test/
+# Downloaded programs (cloudflared, by start_tunnel.bat).
+tools/
+# Database backups (backup_db.bat): every owner's data, kept off GitHub.
+backups/
 
 # Python
 .venv/

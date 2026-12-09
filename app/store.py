@@ -69,6 +69,30 @@ _TANK_SELECT = """
     ) AS pending ON true"""
 
 
+# The price per litre of a tank's fuel in effect at {at} (a station-local
+# timestamp): the price_history row covering that moment, or the product's
+# current price when the history has none. The audit's check A2 compares
+# every sale's price with the same list.
+_PRICE_AT = """COALESCE(
+        (SELECT ph.price FROM price_history ph
+         WHERE ph.product_id = t.product_id AND ph.effective_from <= {at}
+           AND (ph.effective_to IS NULL OR {at} < ph.effective_to)
+         ORDER BY ph.effective_from DESC LIMIT 1),
+        fp.current_price)"""
+
+# A UTC time passed as $n, as station-local time (like sales.sale_time).
+_LOCAL = "(${n}::timestamptz AT TIME ZONE current_setting('TimeZone'))"
+
+
+class NotEnoughFuel(Exception):
+    """A fill bigger than what its tank holds: saving it would take the
+    tank below empty."""
+
+    def __init__(self, in_tank: Decimal):
+        super().__init__(f"the tank holds only {in_tank} L")
+        self.in_tank = in_tank
+
+
 def _num(value: Decimal | int | float | None) -> float | None:
     return None if value is None else float(value)
 
@@ -134,7 +158,7 @@ class Store:
                 """INSERT INTO users (username, password_hash, role, full_name, email)
                    VALUES (lower($1), crypt($2, gen_salt('bf')), 'owner', $3, $4)
                    ON CONFLICT DO NOTHING
-                   RETURNING user_id, full_name, email""",
+                   RETURNING user_id, full_name, email, created_at""",
                 email, password, name, email,
             )
             if row is None:
@@ -156,7 +180,7 @@ class Store:
         (typed into the table by hand, say) never matches, instead of
         making crypt() fail."""
         row = await self._pool.fetchrow(
-            """SELECT user_id, full_name, email, role FROM users
+            """SELECT user_id, full_name, email, created_at, role, two_step_enabled FROM users
                WHERE (lower(email) = lower($1) OR lower(username) = lower($1))
                  AND is_active
                  AND CASE WHEN password_hash LIKE '$2_$%'
@@ -165,13 +189,65 @@ class Store:
                ORDER BY user_id LIMIT 1""",
             login, password,
         )
-        return None if row is None else {**_owner_json(row), "role": row["role"]}
+        if row is None:
+            return None
+        return {**_owner_json(row), "role": row["role"], "twoStep": row["two_step_enabled"]}
 
     async def owner(self, owner_id: int) -> dict[str, Any] | None:
         row = await self._pool.fetchrow(
-            "SELECT user_id, full_name, email FROM users WHERE user_id = $1 AND is_active", owner_id
+            "SELECT user_id, full_name, email, created_at FROM users WHERE user_id = $1 AND is_active", owner_id
         )
         return None if row is None else _owner_json(row)
+
+    # ---- Two-step login ---------------------------------------------------------
+    # The shared secrets are stored encrypted (pgcrypto, with TWO_STEP_KEY);
+    # PostgreSQL decrypts them only for the code check.
+
+    async def two_step_enabled(self, owner_id: int) -> bool:
+        return bool(await self._pool.fetchval("SELECT two_step_enabled FROM users WHERE user_id = $1", owner_id))
+
+    async def set_two_step_pending(self, owner_id: int, secret: str, key: str) -> None:
+        """Keeps a new secret until a first code from the phone confirms it."""
+        await self._pool.execute(
+            "UPDATE users SET two_step_pending = pgp_sym_encrypt($2, $3) WHERE user_id = $1", owner_id, secret, key,
+        )
+
+    async def two_step_pending(self, owner_id: int, key: str) -> str | None:
+        return await self._pool.fetchval(
+            "SELECT pgp_sym_decrypt(two_step_pending, $2) FROM users WHERE user_id = $1 AND two_step_pending IS NOT NULL",
+            owner_id, key,
+        )
+
+    async def two_step_secret(self, owner_id: int, key: str) -> str | None:
+        """The secret to check a code against, while two-step login is on."""
+        return await self._pool.fetchval(
+            "SELECT pgp_sym_decrypt(two_step_secret, $2) FROM users WHERE user_id = $1 AND two_step_enabled",
+            owner_id, key,
+        )
+
+    async def enable_two_step(self, owner_id: int) -> bool:
+        """Turns two-step login on with the confirmed pending secret."""
+        async with self._pool.acquire() as con, con.transaction():
+            done = await con.execute(
+                """UPDATE users SET two_step_secret = two_step_pending, two_step_pending = NULL, two_step_enabled = true
+                   WHERE user_id = $1 AND two_step_pending IS NOT NULL""",
+                owner_id,
+            )
+            if done != "UPDATE 1":
+                return False
+            await self._audit(con, user_id=owner_id, action="UPDATE", table="users", record_id=owner_id,
+                              old={"two_step": "off"}, new={"two_step": "on"})
+            return True
+
+    async def disable_two_step(self, owner_id: int) -> None:
+        async with self._pool.acquire() as con, con.transaction():
+            await con.execute(
+                """UPDATE users SET two_step_secret = NULL, two_step_pending = NULL, two_step_enabled = false
+                   WHERE user_id = $1""",
+                owner_id,
+            )
+            await self._audit(con, user_id=owner_id, action="UPDATE", table="users", record_id=owner_id,
+                              old={"two_step": "on"}, new={"two_step": "off"})
 
     # ---- Stations -----------------------------------------------------------
 
@@ -299,6 +375,26 @@ class Store:
             station_id, password,
         )
         return None if row is None else {"id": str(row["id"]), "name": row["name"]}
+
+    async def verify_station_sign_in(self, station_id: int, password: str) -> dict[str, Any] | None:
+        """For signing in to the app with a station's id and password (the
+        same password its device uses): the station and its owner's id and
+        name, or None. The owner's account must be active, as for their own
+        sign-in."""
+        row = await self._pool.fetchrow(
+            """SELECT st.id, st.name, u.user_id, u.full_name, u.created_at
+               FROM stations st JOIN users u ON u.user_id = st.owner_id
+               WHERE st.id = $1 AND u.is_active
+                 AND CASE WHEN st.device_password_hash LIKE '$2_$%'
+                          THEN st.device_password_hash = crypt($2, st.device_password_hash)
+                          ELSE false END""",
+            station_id, password,
+        )
+        if row is None:
+            return None
+        return {"station": {"id": str(row["id"]), "name": row["name"]},
+                "owner_id": row["user_id"], "owner_name": row["full_name"],
+                "owner_since": row["created_at"].date().isoformat()}
 
     async def station_owner(self, station_id: int) -> dict[str, Any] | None:
         """The station's name and its owner's email (for the command-line tool)."""
@@ -489,6 +585,165 @@ class Store:
             status, nozzle_id,
         )
 
+    # ---- Pump fills and the AI sales agent ----------------------------------
+
+    async def station_fills(self, station_id: int, limit: int = 50) -> list[dict[str, Any]]:
+        """The agent's latest decisions on the station's fills, newest first."""
+        rows = await self._pool.fetch(
+            f"""SELECT pf.fill_id, pf.nozzle_id, p.pump_number, n.nozzle_number, pf.product, pf.liters,
+                       (pf.ended_at {_ABSOLUTE}) AS ended_at, pf.decision, pf.reason, pf.sale_id,
+                       s.total_amount, pf.model, (pf.decided_at {_ABSOLUTE}) AS decided_at
+                FROM pump_fills pf
+                JOIN nozzles n ON n.nozzle_id = pf.nozzle_id
+                JOIN pumps p ON p.pump_id = n.pump_id
+                LEFT JOIN sales s ON s.sale_id = pf.sale_id
+                WHERE pf.station_id = $1
+                ORDER BY pf.decided_at DESC, pf.fill_id DESC
+                LIMIT $2""",
+            station_id, limit,
+        )
+        return [
+            {
+                "id": str(r["fill_id"]),
+                "nozzleId": str(r["nozzle_id"]),
+                "pumpNumber": r["pump_number"],
+                "nozzleNumber": r["nozzle_number"],
+                "product": r["product"],
+                "litres": _num(r["liters"]),
+                "endedAt": _iso(r["ended_at"]),
+                "decision": r["decision"],
+                "reason": r["reason"],
+                "saleId": None if r["sale_id"] is None else str(r["sale_id"]),
+                "amount": _num(r["total_amount"]),
+                "decidedBy": r["model"],
+                "decidedAt": _iso(r["decided_at"]),
+            }
+            for r in rows
+        ]
+
+    async def fill_decided(self, stream_id: str) -> bool:
+        return await self._pool.fetchval("SELECT EXISTS (SELECT 1 FROM pump_fills WHERE stream_id = $1)", stream_id)
+
+    async def fill_context(self, nozzle_id: int, ended_at: datetime) -> dict[str, Any] | None:
+        """What the agent can look up about a fill's nozzle: its station,
+        pump and nozzle numbers, the product its tank holds, that product's
+        price when the fill ended, and the tank's stock. None when the
+        nozzle no longer exists."""
+        row = await self._pool.fetchrow(
+            f"""SELECT st.id AS station_id, st.name AS station_name, p.pump_number, n.nozzle_number,
+                       n.status AS nozzle_status, t.tank_id, t.capacity_liters, t.current_volume,
+                       fp.name AS product, {_PRICE_AT.format(at='local.at')} AS price, local.at AS ended_local
+                FROM nozzles n
+                JOIN pumps p ON p.pump_id = n.pump_id
+                JOIN stations st ON st.id = p.station_id
+                JOIN tanks t ON t.tank_id = n.tank_id
+                JOIN fuel_products fp ON fp.product_id = t.product_id
+                CROSS JOIN (SELECT {_LOCAL.format(n=2)} AS at) AS local
+                WHERE n.nozzle_id = $1""",
+            nozzle_id, ended_at,
+        )
+        return None if row is None else dict(row)
+
+    async def nozzle_recent_sales(self, nozzle_id: int, limit: int = 10) -> list[dict[str, Any]]:
+        """The nozzle's latest completed sales, newest first (station-local times)."""
+        rows = await self._pool.fetch(
+            """SELECT liters, sale_time FROM sales
+               WHERE nozzle_id = $1 AND status = 'completed'
+               ORDER BY sale_time DESC, sale_id DESC LIMIT $2""",
+            nozzle_id, limit,
+        )
+        return [{"litres": r["liters"], "at": r["sale_time"]} for r in rows]
+
+    async def save_fill_as_sale(
+        self, *, stream_id: str, nozzle_id: int, litres: Decimal, ended_at: datetime, reason: str, model: str
+    ) -> dict[str, Any] | None:
+        """Saves a fill the agent judged a real sale, in one transaction:
+        the sale (litres x the price in effect when the fill ended, filed
+        under the station's open shift if there is one), its payment (Cash:
+        the pump can't know how the customer paid), the stock-ledger entry,
+        the lower tank level, and the agent's decision.
+
+        The tank row is locked first, so two fills saved at once can't both
+        take its last litres. Raises NotEnoughFuel when the tank holds less
+        than the fill, and LookupError when the nozzle no longer exists.
+        Returns None, writing nothing, when the fill was already decided."""
+        async with self._pool.acquire() as con, con.transaction():
+            tank = await con.fetchrow(
+                """SELECT t.tank_id, t.current_volume FROM nozzles n JOIN tanks t ON t.tank_id = n.tank_id
+                   WHERE n.nozzle_id = $1 FOR UPDATE OF t""",
+                nozzle_id,
+            )
+            if tank is None:
+                raise LookupError(f"nozzle {nozzle_id} no longer exists")
+            if await con.fetchval("SELECT EXISTS (SELECT 1 FROM pump_fills WHERE stream_id = $1)", stream_id):
+                return None
+            if litres > tank["current_volume"]:
+                raise NotEnoughFuel(tank["current_volume"])
+            ctx = await con.fetchrow(
+                f"""SELECT p.station_id, fp.name AS product, {_PRICE_AT.format(at='local.at')} AS price,
+                           local.at AS ended_local
+                    FROM nozzles n
+                    JOIN pumps p ON p.pump_id = n.pump_id
+                    JOIN tanks t ON t.tank_id = n.tank_id
+                    JOIN fuel_products fp ON fp.product_id = t.product_id
+                    CROSS JOIN (SELECT {_LOCAL.format(n=2)} AS at) AS local
+                    WHERE n.nozzle_id = $1""",
+                nozzle_id, ended_at,
+            )
+            shift = await con.fetchrow(
+                "SELECT shift_id, employee_id FROM shifts WHERE station_id = $1 AND status = 'open' LIMIT 1",
+                ctx["station_id"],
+            )
+            total = calc.sale_total(litres, ctx["price"])
+            sale_id = await con.fetchval(
+                """INSERT INTO sales (station_id, nozzle_id, employee_id, shift_id, liters, unit_price,
+                                      total_amount, sale_time)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                   RETURNING sale_id""",
+                ctx["station_id"], nozzle_id, shift["employee_id"] if shift else None,
+                shift["shift_id"] if shift else None, litres, ctx["price"], total, ctx["ended_local"],
+            )
+            await con.execute(
+                "INSERT INTO payments (sale_id, payment_method, amount, paid_at) VALUES ($1, 'Cash', $2, $3)",
+                sale_id, total, ctx["ended_local"],
+            )
+            await con.execute(
+                """INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id, recorded_at)
+                   VALUES ($1, $2, 'sale', $3, $4)""",
+                tank["tank_id"], -litres, sale_id, ctx["ended_local"],
+            )
+            await con.execute(
+                "UPDATE tanks SET current_volume = current_volume - $1 WHERE tank_id = $2", litres, tank["tank_id"],
+            )
+            await con.execute(
+                """INSERT INTO pump_fills (stream_id, station_id, nozzle_id, liters, ended_at, product,
+                                           decision, reason, sale_id, model)
+                   VALUES ($1, $2, $3, $4, $5, $6, 'saved', $7, $8, $9)""",
+                stream_id, ctx["station_id"], nozzle_id, litres, ctx["ended_local"], ctx["product"],
+                reason, sale_id, model,
+            )
+            return {"saleId": sale_id, "stationId": ctx["station_id"], "product": ctx["product"],
+                    "litres": litres, "unitPrice": ctx["price"], "total": total}
+
+    async def flag_fill(
+        self, *, stream_id: str, nozzle_id: int, litres: Decimal, ended_at: datetime, reason: str, model: str
+    ) -> bool:
+        """Records a fill the agent didn't save as a sale, with its reason.
+        False when the fill was already decided (or its nozzle is gone)."""
+        status = await self._pool.execute(
+            f"""INSERT INTO pump_fills (stream_id, station_id, nozzle_id, liters, ended_at, product,
+                                        decision, reason, model)
+                SELECT $1, p.station_id, n.nozzle_id, $3, {_LOCAL.format(n=4)}, fp.name, 'flagged', $5, $6
+                FROM nozzles n
+                JOIN pumps p ON p.pump_id = n.pump_id
+                JOIN tanks t ON t.tank_id = n.tank_id
+                JOIN fuel_products fp ON fp.product_id = t.product_id
+                WHERE n.nozzle_id = $2
+                ON CONFLICT (stream_id) DO NOTHING""",
+            stream_id, nozzle_id, litres, ended_at, reason, model,
+        )
+        return status == "INSERT 0 1"
+
     # ---- Purchase orders ----------------------------------------------------
 
     async def purchase_orders(self, station_id: int) -> list[dict[str, Any]]:
@@ -543,26 +798,54 @@ class Store:
     async def vehicle_logs(self, station_id: int) -> list[dict[str, Any]]:
         """Today's vehicle log entries, newest first."""
         rows = await self._pool.fetch(
-            f"""SELECT vt.id, vt.vehicle_type, vt.fuel_type, vt.liters, vt.status,
+            f"""SELECT vt.id, vt.vehicle_type, vt.fuel_type, vt.liters, vt.amount, vt.status,
                        (vt.created_at {_ABSOLUTE}) AS logged_at, vt.nozzle_id, vt.plate_number
                 FROM vehicle_transactions vt
                 WHERE vt.station_id = $1 AND vt.created_at >= date_trunc('day', localtimestamp)
                 ORDER BY vt.created_at DESC, vt.id DESC""",
             station_id,
         )
-        return [
-            {
-                "id": str(r["id"]),
-                "vehicle": r["vehicle_type"],
-                "fuelType": r["fuel_type"],
-                "litres": _num(r["liters"]),
-                "status": r["status"],
-                "loggedAt": _iso(r["logged_at"]),
-                "nozzleId": None if r["nozzle_id"] is None else str(r["nozzle_id"]),
-                "plateNumber": r["plate_number"],
-            }
-            for r in rows
-        ]
+        return [_log_json(r) for r in rows]
+
+    async def add_vehicle_log(
+        self, *, owner_id: int, station_id: int, nozzle_id: int, fuel_type: str, vehicle: str,
+        status: str, litres: Decimal | None, plate_number: str | None,
+    ) -> dict[str, Any]:
+        """Adds one entry to the station's vehicle log (the app's Logs tab),
+        with its audit-log row. The amount is litres x the fuel's price now,
+        worked out here and never taken from the app. Refuses a nozzle that
+        isn't the station's (404) or pumps another fuel (422). A log entry is
+        a record of the vehicle only: the sale itself, and its stock
+        movement, come from the pump."""
+        async with self._pool.acquire() as con, con.transaction():
+            nozzle = await con.fetchrow(
+                f"""SELECT n.nozzle_number, fp.name AS fuel_name, {_PRICE_AT.format(at="localtimestamp")} AS price
+                    FROM nozzles n
+                    JOIN pumps p ON p.pump_id = n.pump_id
+                    JOIN tanks t ON t.tank_id = n.tank_id
+                    JOIN fuel_products fp ON fp.product_id = t.product_id
+                    WHERE n.nozzle_id = $1 AND p.station_id = $2""",
+                nozzle_id, station_id,
+            )
+            if nozzle is None:
+                raise ApiError(404, "Nozzle not found.")
+            if nozzle["fuel_name"] != fuel_type:
+                raise ApiError(422, f"That nozzle pumps {nozzle['fuel_name']}, not {fuel_type}.")
+            amount = None if litres is None else calc.sale_total(litres, nozzle["price"])
+            row = await con.fetchrow(
+                f"""INSERT INTO vehicle_transactions (station_id, plate_number, fuel_type, liters, amount,
+                                                      nozzle_number, vehicle_type, nozzle_id, status)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    RETURNING id, vehicle_type, fuel_type, liters, amount, status,
+                              (created_at {_ABSOLUTE}) AS logged_at, nozzle_id, plate_number""",
+                station_id, plate_number, fuel_type, litres, amount, nozzle["nozzle_number"], vehicle,
+                nozzle_id, status,
+            )
+            await self._audit(con, user_id=owner_id, action="INSERT", table="vehicle_transactions",
+                              record_id=row["id"],
+                              new={"station_id": station_id, "nozzle_id": nozzle_id, "fuel_type": fuel_type,
+                                   "liters": litres, "amount": amount, "vehicle_type": vehicle, "status": status})
+            return _log_json(row)
 
     # ---- Staff (employees) ----------------------------------------------------
 
@@ -608,7 +891,10 @@ class Store:
 # ---- JSON shapes (the app's models) ---------------------------------------------
 
 def _owner_json(row: asyncpg.Record) -> dict[str, Any]:
-    return {"id": str(row["user_id"]), "name": row["full_name"], "email": row["email"]}
+    # "since": the day the account was made (station-local), for the app's
+    # Profile ("2 Months" with PARCO).
+    return {"id": str(row["user_id"]), "name": row["full_name"], "email": row["email"],
+            "since": row["created_at"].date().isoformat()}
 
 
 def _tank_json(row: asyncpg.Record) -> dict[str, Any]:
@@ -632,6 +918,20 @@ def _order_json(row: dict[str, Any] | asyncpg.Record) -> dict[str, Any]:
         "litres": _num(row["liters"]),
         "vehicle": row["vehicle"],
         "status": row["status"],
+    }
+
+
+def _log_json(row: asyncpg.Record) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "vehicle": row["vehicle_type"],
+        "fuelType": row["fuel_type"],
+        "litres": _num(row["liters"]),
+        "amount": _num(row["amount"]),
+        "status": row["status"],
+        "loggedAt": _iso(row["logged_at"]),
+        "nozzleId": None if row["nozzle_id"] is None else str(row["nozzle_id"]),
+        "plateNumber": row["plate_number"],
     }
 
 

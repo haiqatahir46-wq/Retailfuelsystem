@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 ENV_FILE = PROJECT_DIR / ".env"
+
+# The AI sales agent's model, unless AGENT_MODEL in .env names another.
+DEFAULT_AGENT_MODEL = "claude-opus-5-5"
 
 
 class ConfigError(Exception):
@@ -36,6 +39,17 @@ class Settings:
     server_port: int
     cors_origin: str
     time_zone: str
+    # The AI sales agent (python -m agent). Only the agent reads these; the
+    # API server runs without them. repr=False keeps the key out of any
+    # printed Settings.
+    anthropic_api_key: str = field(default="", repr=False)
+    agent_model: str = DEFAULT_AGENT_MODEL
+    # The secret the n8n agent sends (X-Agent-Key) to the /agent routes.
+    # Empty: those routes are off.
+    agent_api_key: str = field(default="", repr=False)
+    # Encrypts the owners' two-step login secrets in the database. Empty:
+    # two-step login can't be turned on (start_server.bat adds one).
+    two_step_key: str = field(default="", repr=False)
 
     @property
     def redis_where(self) -> str:
@@ -139,4 +153,8 @@ def load_settings(path: Path = ENV_FILE) -> Settings:
         server_port=port("SERVER_PORT", 8080),
         cors_origin=optional("CORS_ORIGIN", "*"),
         time_zone=optional("TIME_ZONE", "Asia/Karachi"),
+        anthropic_api_key=optional("ANTHROPIC_API_KEY", ""),
+        agent_model=optional("AGENT_MODEL", DEFAULT_AGENT_MODEL),
+        agent_api_key=optional("AGENT_API_KEY", ""),
+        two_step_key=optional("TWO_STEP_KEY", ""),
     )

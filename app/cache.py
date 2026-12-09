@@ -1,18 +1,40 @@
 """The Redis connection (Redis Cloud).
 
-Redis only holds fast, short-lived data:
-- session:<token>          the signed-in owner's id, for 7 days (logout deletes it)
+Redis only holds fast, short-lived data. A sign-in token is never stored as
+it is: its keys hold the token's SHA-256 (token_id), so someone who can read
+Redis can't sign in with what they see.
+- session:<token id>       the signed-in owner's id, for 7 days (logout deletes it);
+                           "<owner id>:<station id>" for someone who signed in to
+                           the app with a station's id and password, who sees
+                           that one station only
+- station-sessions:<id>    the token ids of app sign-ins with a station's password,
+                           so a password change can sign them all out at once
 - login-fail:<email>       failed sign-ins; 5 lock the email out for 15 minutes
+- two-step-ticket:<ticket id>  a sign-in waiting for its two-step code: the
+                           owner's id, for 5 minutes
+- two-step-used:<owner>    the last 30-second step whose code signed the owner
+                           in, so a code can't be used twice
 - sales:v2:<station>:<p>   a cached sales report, for 60 seconds
 - nozzle-live:<id>         a pump's latest reading, for 5 minutes
-- device-session:<token>   the station id a station's device signed in to, for 30 days
-- device-sessions:<id>     the tokens of a station's signed-in devices, so a
+- device-session:<token id>  the station id a station's device signed in to, for 30 days
+- device-sessions:<id>     the token ids of a station's signed-in devices, so a
                            password change can sign them all out at once
-- device-login-fail:<id>   failed device sign-ins; 5 lock that station's
-                           device sign-in for 15 minutes
+- device-login-fail:<id>   failed sign-ins with a station's password, from its
+                           device or the app; 5 lock that station's sign-in
+                           for 15 minutes
+- pump-fills               a stream (queue) of finished fills from the stations'
+                           devices, each waiting for the AI sales agent; the
+                           agent's consumer group is "sales-agent", and an
+                           entry is acknowledged only once its decision is
+                           saved in PostgreSQL (the newest 10,000 are kept)
+- sales-agent:alive        set by the AI sales agent while it runs, for 60 seconds
+- agent-attempts:<fill>    how many times the n8n agent has been handed a fill
+                           (app/agent_api.py); after 5 the fill is flagged,
+                           for a day
 
-Losing Redis signs people out and empties caches, but never loses
-business data, which lives in PostgreSQL.
+Losing Redis signs people out and empties caches. It can also lose fills
+the agent hasn't looked at yet; every decided fill and every sale lives in
+PostgreSQL.
 
 Redis Cloud closes connections that sit idle. The client checks a pooled
 connection before using it after 30 s of quiet (health_check_interval) and
@@ -20,6 +42,8 @@ retries a command once more on a fresh connection if one still fails, so
 the first request after a quiet spell doesn't fail.
 """
 from __future__ import annotations
+
+import hashlib
 
 from redis.asyncio import BlockingConnectionPool, Redis
 from redis.asyncio.retry import Retry
@@ -35,6 +59,21 @@ LIVE_NOZZLE_SECONDS = 5 * 60
 # A pump's device runs unattended, so its session lasts longer than an
 # owner's; it signs in again when told its session has expired.
 DEVICE_SESSION_SECONDS = 30 * 24 * 60 * 60
+
+# Finished fills, waiting for the AI sales agent (agent/).
+FILLS_STREAM = "pump-fills"
+FILLS_GROUP = "sales-agent"
+FILLS_STREAM_MAXLEN = 10_000
+AGENT_ALIVE_KEY = "sales-agent:alive"
+AGENT_ALIVE_SECONDS = 60
+# The n8n agent (app/agent_api.py): how often a fill has been handed to it.
+AGENT_TRIES_SECONDS = 24 * 60 * 60
+# Two-step login: how long a correct password waits for its code.
+TWO_STEP_TICKET_SECONDS = 5 * 60
+
+
+def agent_tries_key(fill_id: str) -> str:
+    return f"agent-attempts:{fill_id}"
 
 
 # Redis Cloud's plan caps open connections (30 on the free plan), shared by
@@ -63,8 +102,46 @@ def create_redis(url: str, *, max_connections: int = MAX_CONNECTIONS) -> Redis:
     return Redis.from_pool(pool)
 
 
+def token_id(token: str) -> str:
+    """What Redis keeps instead of a sign-in token: its SHA-256. Anyone who
+    can read Redis sees only these, which can't be turned back into a token
+    to sign in with."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def session_key(token: str) -> str:
-    return f"session:{token}"
+    return f"session:{token_id(token)}"
+
+
+def two_step_ticket_key(ticket: str) -> str:
+    return f"two-step-ticket:{token_id(ticket)}"
+
+
+def two_step_used_key(owner_id: int) -> str:
+    return f"two-step-used:{owner_id}"
+
+
+def session_value(owner_id: int | str, station_id: int | None = None) -> str:
+    """What session:<token> holds: the owner's id, plus the station's for a
+    station sign-in."""
+    return str(owner_id) if station_id is None else f"{owner_id}:{station_id}"
+
+
+def parse_session_value(value: str | None) -> tuple[int, int | None] | None:
+    """(owner id, station id or None) from session:<token>, or None when it
+    isn't a session (missing, expired, or malformed)."""
+    if not value:
+        return None
+    owner, _, station = value.partition(":")
+    if not owner.isdecimal():
+        return None
+    if not station:
+        return (int(owner), None) if ":" not in value else None
+    return (int(owner), int(station)) if station.isdecimal() else None
+
+
+def station_sessions_key(station_id: int) -> str:
+    return f"station-sessions:{station_id}"
 
 
 def login_failures_key(email: str) -> str:
@@ -83,7 +160,7 @@ def live_nozzle_key(nozzle_id: int | str) -> str:
 
 
 def device_session_key(token: str) -> str:
-    return f"device-session:{token}"
+    return f"device-session:{token_id(token)}"
 
 
 def device_sessions_key(station_id: int) -> str:
@@ -98,8 +175,20 @@ async def revoke_device_sessions(redis: Redis, station_id: int) -> int:
     """Signs every device of a station out (after its password changes).
     Returns how many sessions were ended."""
     key = device_sessions_key(station_id)
-    tokens = await redis.smembers(key)
-    if tokens:
-        await redis.delete(*[device_session_key(t) for t in tokens])
+    ids = await redis.smembers(key)  # token ids (token_id), never the tokens
+    if ids:
+        await redis.delete(*[f"device-session:{i}" for i in ids])
     await redis.delete(key)
-    return len(tokens)
+    return len(ids)
+
+
+async def revoke_station_sign_ins(redis: Redis, station_id: int) -> int:
+    """Signs out everyone who signed in to the app with a station's password
+    (after it changes). The owner's own sessions stay. Returns how many
+    sessions were ended."""
+    key = station_sessions_key(station_id)
+    ids = await redis.smembers(key)  # token ids (token_id), never the tokens
+    if ids:
+        await redis.delete(*[f"session:{i}" for i in ids])
+    await redis.delete(key)
+    return len(ids)

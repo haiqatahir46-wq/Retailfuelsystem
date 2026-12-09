@@ -20,6 +20,10 @@ if not exist ".env" (
   goto :end
 )
 
+rem The server's own secret keys (TWO_STEP_KEY), added to .env once if missing.
+".venv\Scripts\python.exe" -m app.ensure_keys
+if errorlevel 1 goto :end
+
 rem The port from .env (SERVER_PORT), 8080 if it isn't set.
 set PORT=8080
 for /f "tokens=1,* delims==" %%a in ('findstr /b /c:"SERVER_PORT=" .env') do if not "%%b"=="" set PORT=%%b

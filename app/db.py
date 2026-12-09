@@ -15,7 +15,8 @@ from .config import Settings
 # `python -m app.check` reports any that are missing, which means a
 # migration hasn't been run.
 REQUIRED_COLUMNS: dict[str, list[str]] = {
-    "users": ["user_id", "username", "password_hash", "role", "is_active", "full_name", "email"],
+    "users": ["user_id", "username", "password_hash", "role", "is_active", "full_name", "email",
+              "two_step_secret", "two_step_pending", "two_step_enabled"],
     "stations": ["id", "owner_id", "name", "address", "status", "no_of_nozzles", "device_password_hash"],
     "fuel_products": ["product_id", "name", "current_price"],
     "price_history": ["price_history_id", "product_id", "price", "effective_from", "effective_to"],
@@ -35,6 +36,8 @@ REQUIRED_COLUMNS: dict[str, list[str]] = {
     "vehicle_transactions": ["id", "station_id", "nozzle_id", "fuel_type", "liters", "amount", "vehicle_type", "status", "created_at"],
     "audit_log": ["audit_id", "user_id", "action", "table_name", "record_id"],
     "maintenance_tickets": ["id", "station_id", "reported_by", "issue_description", "status"],
+    "pump_fills": ["fill_id", "stream_id", "station_id", "nozzle_id", "liters", "ended_at", "product",
+                   "decision", "reason", "sale_id", "model", "decided_at"],
 }
 
 

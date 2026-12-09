@@ -74,17 +74,50 @@ MUTATIONS: list[tuple[str, str, str, list[tuple[str, str, str]]]] = [
     ("device-any-nozzle", "A station's device can report any nozzle, not only its own station's", "C19",
      [("main.py", "        allowed = await store.station_has_nozzle(caller.station_id, nid)", "        allowed = True")]),
     ("device-opens-owner-pages", "A station device's token also opens the owner's pages", "C19",
-     [("main.py", "    owner = await _redis(request).get(keys.session_key(token))\n    if not owner or not owner.isdecimal():",
-       "    owner = await _redis(request).get(keys.session_key(token)) or await _redis(request).get("
-       "keys.device_session_key(token))\n    if not owner or not owner.isdecimal():")]),
+     [("main.py", "    parsed = keys.parse_session_value(await _redis(request).get(keys.session_key(token)))\n"
+                  "    if parsed is None:",
+       "    parsed = keys.parse_session_value(await _redis(request).get(keys.session_key(token)) or await "
+       "_redis(request).get(keys.device_session_key(token)))\n    if parsed is None:")]),
     ("password-change-keeps-devices", "Changing a station's password leaves its devices signed in", "C20",
      [("main.py", "    await keys.revoke_device_sessions(_redis(request), sid)\n", "")]),
     ("unlimited-redis-connections", "The server opens a new Redis connection for every request at once (no limit)", "C21",
      [("cache.py", "        max_connections=max_connections,\n", "        max_connections=1000,\n")]),
     ("logout-keeps-session", "Logout leaves the session in Redis", "C22",
-     [("main.py", "    await _redis(request).delete(keys.session_key(session.token))\n", "    pass\n")]),
+     [("main.py", "    await redis.delete(keys.session_key(session.token))\n", "    pass\n")]),
+    ("station-sees-every-station", "Signing in with a station's ID opens all of the owner's stations", "C24",
+     [("main.py", "    if session.station_id is not None and station_id != session.station_id:\n"
+                  "        raise ApiError(404, \"Station not found.\")\n", "")]),
+    ("station-changes-the-account", "Signing in with a station's ID can add stations and change the password", "C24",
+     [("main.py", "    if session.station_id is not None:\n        raise ApiError(403, OWNER_ONLY)\n", "")]),
     ("no-id-limit", "An id too big for the database reaches PostgreSQL (and fails with a 500)", "C15",
      [("validation.py", "    if not 0 < number <= MAX_ID:", "    if not 0 < number:")]),
+    ("fill-zero-litres", "A fill of 0 litres is queued for the AI sales agent", "C25",
+     [("main.py", "    if litres <= 0:\n        raise ApiError(422, '\"litres\" must be more than 0.')\n", "")]),
+    ("token-stored-plain", "Redis keeps sign-in tokens as they are (anyone reading Redis could sign in)", "C3",
+     [("cache.py", '    return f"session:{token_id(token)}"', '    return f"session:{token}"')]),
+    ("two-step-skipped", "The password alone signs in, even with two-step login on", "C27",
+     [("main.py", '    if account.pop("twoStep"):', '    if account.pop("twoStep") and False:')]),
+    ("code-reused", "A two-step code can sign in twice", "C27",
+     [("main.py", "    if step <= int(await redis.get(used_key) or -1):\n        return False\n", "")]),
+    ("agent-via-tunnel", "The n8n routes answer requests that came in through the internet tunnel", "C28",
+     [("agent_api.py", '    if request.headers.get("cf-connecting-ip"):\n        raise ApiError(404, "Not found.")\n',
+       "")]),
+    ("agent-any-key", "The n8n agent's routes accept a wrong key", "C26",
+     [("agent_api.py", '        raise ApiError(401, "Wrong or missing agent key.")\n', "        pass\n")]),
+    ("fill-not-rounded", "A fill is queued unrounded (12.345 L), so its sale wouldn't match its litres", "C25",
+     [("main.py", 'litres = calc.stored_litres(require_number(body, "litres", minimum=calc.ZERO, '
+                  'maximum=Decimal(100_000)))',
+       'litres = require_number(body, "litres", minimum=calc.ZERO, maximum=Decimal(100_000))')]),
+    ("log-any-nozzle", "Save Log accepts another station's nozzle", "C29",
+     [("store.py", '                    WHERE n.nozzle_id = $1 AND p.station_id = $2""",\n'
+                   '                nozzle_id, station_id,\n            )\n            if nozzle is None:',
+       '                    WHERE n.nozzle_id = $1 AND $2::int IS NOT NULL""",\n'
+       '                nozzle_id, station_id,\n            )\n            if nozzle is None:')]),
+    ("log-not-rounded", "Save Log prices the unrounded litres (33.335 L), so the amount doesn't match the 33.34 L saved",
+     "C29",
+     [("main.py", 'litres = calc.stored_litres(require_number(body, "litres", minimum=calc.ZERO, '
+                  'maximum=calc.MAX_LOG_LITRES))',
+       'litres = require_number(body, "litres", minimum=calc.ZERO, maximum=calc.MAX_LOG_LITRES)')]),
 ]
 
 RESULT_LINE = re.compile(r"^\| ([ABC]\d+) \| .*? \| \*\*(PASS|FAIL|WARN|INFO)\*\* \|", re.MULTILINE)

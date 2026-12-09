@@ -24,6 +24,13 @@ MAX_SIGNUP_STATIONS = 20
 MAX_NOZZLES_PER_GRADE = 40
 MAX_CAPACITY_LITRES = Decimal(1_000_000)
 
+# The vehicle log (the app's Logs tab, lib/models/log_entry.dart): the most
+# litres one entry may record (VehicleLogEntry.maxLitres), who carried the
+# fuel (DeliveryVehicle) and the entry's state (LogStatus).
+MAX_LOG_LITRES = Decimal(50_000)
+LOG_VEHICLES = ("self", "carriage")
+LOG_STATUSES = ("completed", "pending")
+
 # A new tank's reorder threshold, until the owner sets one: a quarter of
 # the tank (Station.defaultThresholdFraction in the app).
 DEFAULT_THRESHOLD_FRACTION = Decimal("0.25")
