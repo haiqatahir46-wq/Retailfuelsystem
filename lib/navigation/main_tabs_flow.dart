@@ -204,6 +204,9 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
     final tanks = session.tanksFor(id);
     final nozzles = session.nozzlesFor(id);
     List<PeriodSales> salesFor(SalesReportPeriod period) => session.salesFor(id, period);
+    // The drawer's second line: the owner's email, or which station signed
+    // in (a station sign-in isn't given the owner's email).
+    final accountLine = session.isStationSignIn ? 'Station ID ${station.id}' : owner.email;
 
     final tabs = <Widget>[
       DashboardScreen(
@@ -211,7 +214,7 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
         stationId: id,
         stationName: station.name,
         userName: owner.name,
-        userEmail: owner.email,
+        userEmail: accountLine,
         tanks: tanks,
         nozzles: nozzles,
         salesFor: salesFor,
@@ -241,7 +244,7 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
         key: ValueKey('stock-$id'),
         stationName: station.name,
         userName: owner.name,
-        userEmail: owner.email,
+        userEmail: accountLine,
         tanks: tanks,
         purchaseOrders: session.purchaseOrdersFor(id),
         onNavTap: _goToTab,
@@ -259,6 +262,13 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
         entries: session.logsFor(id),
         nozzles: nozzles,
         onNavTap: _goToTab,
+        // With the server, a refusal (e.g. a nozzle removed meanwhile) shows
+        // its reason and the form keeps what was typed.
+        onSaveLog: (log) async {
+          var saved = false;
+          await runServerAction(context, () async => saved = await session.addVehicleLog(stationId: id, log: log) != null);
+          return saved;
+        },
       ),
     ];
 

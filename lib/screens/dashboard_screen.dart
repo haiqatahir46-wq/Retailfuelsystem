@@ -243,7 +243,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   dotColor: AppColors.fuel(fuel),
                   name: fuel,
                   litres: '${formatThousands(today.litresOf(fuel))} L',
-                  revenue: 'PKR ${formatThousands(today.litresOf(fuel) * pricePerLitre(fuel))}',
+                  revenue: 'PKR ${formatThousands(today.revenueOf(fuel))}',
                 ),
               ),
             ],

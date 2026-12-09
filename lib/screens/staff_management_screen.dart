@@ -64,7 +64,7 @@ class StaffManagementScreen extends StatelessWidget {
                       final member = staff[i];
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: _StaffCard(member: member, onTap: () => onStaffTap?.call(member)),
+                        child: _StaffCard(member: member, onTap: onStaffTap == null ? null : () => onStaffTap!(member)),
                       );
                     },
                   ),
@@ -81,10 +81,7 @@ class StaffManagementScreen extends StatelessWidget {
                   side: const BorderSide(color: AppColors.brandRed, width: 1.5),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                 ),
-                child: const Text(
-                  '+ Add Staff',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-                ),
+                child: const Text('+ Add Staff', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
               ),
             ),
           ),
@@ -93,18 +90,14 @@ class StaffManagementScreen extends StatelessWidget {
     );
   }
 
-  const StaffManagementScreen({
-    super.key,
-    required this.staff,
-    this.onBack,
-    this.onAddStaff,
-    this.onStaffTap,
-  });
+  const StaffManagementScreen({super.key, required this.staff, this.onBack, this.onAddStaff, this.onStaffTap});
 }
 
 class _StaffCard extends StatelessWidget {
   final StaffMember member;
-  final VoidCallback onTap;
+
+  /// Null: the card isn't tappable (no ripple), as there is nothing to open.
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -156,7 +149,9 @@ class _StaffCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
-                color: isActive ? AppColors.statusDispensing.withValues(alpha: 0.12) : AppColors.statusAttention.withValues(alpha: 0.12),
+                color: isActive
+                    ? AppColors.statusDispensing.withValues(alpha: 0.12)
+                    : AppColors.statusAttention.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Text(

@@ -87,6 +87,46 @@ void main() {
       expect(s.nozzlesFor('no-such-station'), isEmpty);
       expect(s.logsFor('no-such-station'), isEmpty);
     });
+
+    test('an owner sign-in is not a station sign-in', () {
+      expect(_demoSession().isStationSignIn, isFalse);
+    });
+  });
+
+  group('signInStation (demo data)', () {
+    test('holds the one station whose ID was typed, with no staff and no email', () async {
+      final s = AppSession();
+      await s.signInStation(stationId: ' 2 ', password: 'anything');
+      expect(s.isSignedIn, isTrue);
+      expect(s.isStationSignIn, isTrue);
+      expect(s.stations.map((st) => st.id), ['station-2']);
+      expect(s.currentStationId, 'station-2');
+      expect(s.owner!.name, demoOwner.name);
+      expect(s.owner!.email, isEmpty);
+      expect(s.staff, isEmpty);
+      expect(s.purchaseOrdersFor('station-2').map((o) => o.poNumber), purchaseOrdersFor('station-2').map((o) => o.poNumber));
+      // The owner's other station is out of reach.
+      expect(s.tanksFor('station-1'), isEmpty);
+      expect(s.salesFor('station-1', SalesReportPeriod.today), isEmpty);
+      s.selectStation('station-1');
+      expect(s.currentStationId, 'station-2');
+    });
+
+    test('the full id and Urdu digits find the station too; an unknown one is the first', () {
+      expect((AppSession()..signInStationDemo(stationId: 'station-2')).currentStationId, 'station-2');
+      expect((AppSession()..signInStationDemo(stationId: '۲')).currentStationId, 'station-2');
+      expect((AppSession()..signInStationDemo(stationId: '34')).currentStationId, 'station-1');
+    });
+
+    test('signing out, then in as the owner, ends the station sign-in', () {
+      final s = AppSession()..signInStationDemo(stationId: '2');
+      s.signOut();
+      expect(s.isStationSignIn, isFalse);
+      expect(s.isSignedIn, isFalse);
+      s.signInDemo(email: 'owner@example.com');
+      expect(s.isStationSignIn, isFalse);
+      expect(s.stations, hasLength(2));
+    });
   });
 
   group('signUp', () {

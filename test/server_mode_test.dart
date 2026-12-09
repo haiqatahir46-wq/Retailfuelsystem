@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -12,138 +10,22 @@ import 'package:petrolpump_flutter/models/tank_stock.dart';
 import 'package:petrolpump_flutter/services/api_client.dart';
 import 'package:petrolpump_flutter/state/app_session.dart';
 
-/// A stand-in for the API server (server/): the same routes and JSON
-/// shapes, with one owner, one station and a little state, so the client
-/// and the session can be tested without the network.
-class _FakeServer {
-  final requests = <String>[];
-  String? token;
-  double threshold = 18000;
-  double pending = 2000;
-  var orders = <Map<String, Object?>>[
-    {
-      'poNumber': 'PO-2026-0001',
-      'date': '2026-10-20T05:00:00.000Z',
-      'fuelName': 'Petrol',
-      'tankId': '7',
-      'litres': 2000.0,
-      'vehicle': 'carriage',
-      'status': 'pending',
-    },
-  ];
-
-  /// Set to make every station-data request fail, as a down server would.
-  bool failStationData = false;
-
-  Map<String, Object?> get _tank => {
-        'id': '7',
-        'stationId': '3',
-        'fuelName': 'Petrol',
-        'capacity': 25000.0,
-        'threshold': threshold,
-        'currentVolume': 7000.0,
-        'pendingLitres': pending,
-      };
-
-  Map<String, Object?> get _nozzle => {
-        'id': '21',
-        'pumpNumber': 1,
-        'nozzleNumber': 1,
-        'fuelName': 'Petrol',
-        'litres': 42.5,
-        'flowRate': 38.0,
-        'lastUpdated': '2026-10-24T03:00:00.000Z',
-        'status': 'dispensing',
-      };
-
-  late final client = MockClient((request) async {
-    final path = request.url.path;
-    requests.add('${request.method} $path${request.url.hasQuery ? '?${request.url.query}' : ''}');
-    http.Response json(Object? body, [int status = 200]) =>
-        http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
-
-    if (path == '/auth/login') {
-      final body = jsonDecode(request.body) as Map<String, Object?>;
-      if (body['password'] != 'demo1234') return json({'error': 'Wrong email or password.'}, 401);
-      token = 'secret-token';
-      return json({
-        'token': token,
-        'owner': {'id': '1', 'name': 'Demo Owner', 'email': body['email']},
-      });
-    }
-    if (request.headers['authorization'] != 'Bearer $token') return json({'error': 'Please sign in.'}, 401);
-    if (path == '/auth/logout') return http.Response('', 204);
-    if (path == '/stations') {
-      return json([
-        {'id': '3', 'name': 'Amir Filling, Pattoki', 'location': 'Pattoki, Punjab', 'status': 'active', 'tanks': [_tank], 'nozzles': [_nozzle]},
-      ]);
-    }
-    if (path == '/staff') {
-      return json([
-        {'id': '1', 'name': 'Bilal Ahmed', 'role': 'Manager', 'phone': '0300-1234567', 'status': 'active'},
-        {'id': '3', 'name': 'Imran Shah', 'role': 'Cashier', 'phone': '0302-3456789', 'status': 'on_leave'},
-      ]);
-    }
-    if (failStationData && path.startsWith('/stations/3/')) {
-      return json({'error': 'Something went wrong on the server.'}, 500);
-    }
-    if (path == '/stations/3/tanks') return json([_tank]);
-    if (path == '/stations/3/nozzles') return json([_nozzle]);
-    if (path == '/stations/3/vehicle-logs') {
-      return json([
-        {'id': '9', 'vehicle': 'carriage', 'fuelType': 'Diesel', 'litres': null, 'status': 'pending'},
-      ]);
-    }
-    if (path == '/stations/3/sales') {
-      final period = request.url.queryParameters['period'];
-      final rows = period == 'weekly' ? 7 : 1;
-      return json([
-        for (var i = 1; i <= rows; i++)
-          {'label': period == 'today' ? 'Today' : 'Day $i', 'petrolL': 1000.0 * i, 'dieselL': 500.0, 'octaneL': 100.0},
-      ]);
-    }
-    if (path == '/stations/3/purchase-orders' && request.method == 'GET') return json(orders);
-    if (path == '/stations/3/purchase-orders' && request.method == 'POST') {
-      final body = jsonDecode(request.body) as Map<String, Object?>;
-      final litres = (body['litres'] as num).toDouble();
-      if (litres > 16000) return json({'error': 'Only 16,000 L of space left (2,000 L already on order).'}, 422);
-      pending += litres;
-      final order = {
-        'poNumber': 'PO-2026-0002',
-        'date': '2026-10-24T04:00:00.000Z',
-        'fuelName': 'Petrol',
-        'tankId': body['tankId'],
-        'litres': litres,
-        'vehicle': 'carriage',
-        'status': 'pending',
-      };
-      orders = [order, ...orders];
-      return json(order, 201);
-    }
-    if (path == '/tanks/7/threshold') {
-      threshold = ((jsonDecode(request.body) as Map)['litres'] as num).toDouble();
-      return json(_tank);
-    }
-    return json({'error': 'Not found.'}, 404);
-  });
-
-  ApiClient api() => ApiClient(client: client, baseUrl: 'http://api.test');
-}
+import 'support/fake_api_server.dart';
 
 void main() {
   group('ApiClient', () {
     test('login keeps the token and sends it with every later request', () async {
-      final server = _FakeServer();
+      final server = FakeApiServer();
       final api = server.api();
       final owner = await api.login(email: 'owner@parco.example', password: 'demo1234');
-      expect(owner.name, 'Demo Owner');
+      expect(owner!.name, 'Demo Owner');
       expect(owner.email, 'owner@parco.example');
       expect(api.isSignedIn, isTrue);
       expect(await api.staff(), hasLength(2)); // the fake server refuses requests without the token
     });
 
     test("the server's error sentence becomes the message", () async {
-      final api = _FakeServer().api();
+      final api = FakeApiServer().api();
       await expectLater(
         api.login(email: 'owner@parco.example', password: 'wrong'),
         throwsA(isA<ApiException>()
@@ -172,7 +54,7 @@ void main() {
     });
 
     test('maps every JSON shape onto the app models', () async {
-      final server = _FakeServer();
+      final server = FakeApiServer();
       final api = server.api();
       await api.login(email: 'owner@parco.example', password: 'demo1234');
 
@@ -202,7 +84,7 @@ void main() {
     });
 
     test('logout ends the session on the server and forgets the token', () async {
-      final server = _FakeServer();
+      final server = FakeApiServer();
       final api = server.api();
       await api.login(email: 'owner@parco.example', password: 'demo1234');
       await api.logout();
@@ -213,7 +95,7 @@ void main() {
 
   group('AppSession with the server', () {
     test('signIn loads the stations, staff and the first station\'s data', () async {
-      final server = _FakeServer();
+      final server = FakeApiServer();
       final session = AppSession(api: server.api());
       expect(session.usesServer, isTrue);
       await session.signIn(email: 'owner@parco.example', password: 'demo1234');
@@ -236,14 +118,54 @@ void main() {
     });
 
     test('a wrong password throws and leaves no one signed in', () async {
-      final session = AppSession(api: _FakeServer().api());
+      final session = AppSession(api: FakeApiServer().api());
       await expectLater(session.signIn(email: 'owner@parco.example', password: 'nope'), throwsA(isA<ApiException>()));
       expect(session.isSignedIn, isFalse);
       session.dispose();
     });
 
+    test("signInStation opens that one station, without the owner's staff or email", () async {
+      final server = FakeApiServer();
+      final session = AppSession(api: server.api());
+      // Typed with Urdu digits: sent to the server as plain "3".
+      await session.signInStation(stationId: ' ۳ ', password: 'Station-Pass-3');
+
+      expect(server.requests.first, 'POST /auth/station-login');
+      expect(server.requests, isNot(contains('GET /staff'))); // the server would refuse it (403)
+      expect(session.isStationSignIn, isTrue);
+      expect(session.owner!.name, 'Demo Owner');
+      expect(session.owner!.email, isEmpty);
+      expect(session.stations.map((s) => s.id), ['3']);
+      expect(session.currentStationId, '3');
+      expect(session.staff, isEmpty);
+      expect(session.hasDataFor('3'), isTrue);
+      expect(session.tanksFor('3').single.currentVolume, 7000);
+
+      // Signing out, then in as the owner, is an owner session again.
+      session.signOut();
+      expect(session.isStationSignIn, isFalse);
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      expect(session.isStationSignIn, isFalse);
+      expect(session.staff, hasLength(2));
+      session.dispose();
+    });
+
+    test("a wrong station ID or password shows the server's message and signs no one in", () async {
+      final session = AppSession(api: FakeApiServer().api());
+      await expectLater(
+        session.signInStation(stationId: '3', password: 'nope'),
+        throwsA(isA<ApiException>()
+            .having((e) => e.message, 'message', 'Wrong station ID or password.')
+            .having((e) => e.status, 'status', 401)),
+      );
+      await expectLater(session.signInStation(stationId: '99', password: 'Station-Pass-3'), throwsA(isA<ApiException>()));
+      expect(session.isSignedIn, isFalse);
+      expect(session.isStationSignIn, isFalse);
+      session.dispose();
+    });
+
     test('a reorder goes to the server and the tank\'s pending litres and orders are reloaded', () async {
-      final server = _FakeServer();
+      final server = FakeApiServer();
       final session = AppSession(api: server.api());
       await session.signIn(email: 'owner@parco.example', password: 'demo1234');
       final tank = session.tanksFor('3').single;
@@ -263,7 +185,7 @@ void main() {
     });
 
     test('a threshold is saved on the server and the tank reloaded', () async {
-      final server = _FakeServer();
+      final server = FakeApiServer();
       final session = AppSession(api: server.api());
       await session.signIn(email: 'owner@parco.example', password: 'demo1234');
       expect(await session.setThreshold('7', 5000), isTrue);
@@ -274,7 +196,7 @@ void main() {
     });
 
     test('a station that fails to load reports why, and Retry loads it', () async {
-      final server = _FakeServer()..failStationData = true;
+      final server = FakeApiServer()..failStationData = true;
       final session = AppSession(api: server.api());
       await session.signIn(email: 'owner@parco.example', password: 'demo1234');
       expect(session.hasDataFor('3'), isFalse);
@@ -288,7 +210,7 @@ void main() {
     });
 
     test('signOut forgets everything and ends the server session', () async {
-      final server = _FakeServer();
+      final server = FakeApiServer();
       final session = AppSession(api: server.api());
       await session.signIn(email: 'owner@parco.example', password: 'demo1234');
       session.signOut();
@@ -297,6 +219,214 @@ void main() {
       expect(session.tanksFor('3'), isEmpty);
       await Future<void>.delayed(Duration.zero); // the logout request is sent in the background
       expect(server.requests.last, 'POST /auth/logout');
+      session.dispose();
+    });
+  });
+
+  group('Two-step login', () {
+    test('ApiClient: the password alone gives a ticket, not a session; the code finishes it', () async {
+      final server = FakeApiServer()..twoStep = true;
+      final api = server.api();
+      expect(await api.login(email: 'owner@parco.example', password: 'demo1234'), isNull);
+      expect(api.isSignedIn, isFalse);
+      expect(api.awaitingTwoStepCode, isTrue);
+
+      // A wrong code is refused with the server's sentence, and another can be tried.
+      await expectLater(
+        api.loginWithCode('000000'),
+        throwsA(isA<ApiException>()
+            .having((e) => e.message, 'message', startsWith('Wrong code.'))
+            .having((e) => e.status, 'status', 401)),
+      );
+      expect(api.awaitingTwoStepCode, isTrue);
+
+      final owner = await api.loginWithCode(FakeApiServer.code);
+      expect(owner.name, 'Demo Owner');
+      expect(api.isSignedIn, isTrue);
+      expect(api.awaitingTwoStepCode, isFalse);
+      expect(await api.staff(), hasLength(2));
+      expect(server.requests.where((r) => r == 'POST /auth/login/two-step'), hasLength(2));
+    });
+
+    test('ApiClient: going back forgets the ticket; a code without one asks for the password again', () async {
+      final server = FakeApiServer()..twoStep = true;
+      final api = server.api();
+      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      api.cancelTwoStep();
+      expect(api.awaitingTwoStepCode, isFalse);
+      final sent = server.requests.length;
+      await expectLater(
+        api.loginWithCode(FakeApiServer.code),
+        throwsA(isA<ApiException>().having((e) => e.message, 'message', contains('Enter your email and password again'))),
+      );
+      expect(server.requests, hasLength(sent)); // nothing was sent
+    });
+
+    test('ApiClient: turning it on takes a code from the phone; turning it off takes the password too', () async {
+      final server = FakeApiServer();
+      final api = server.api();
+      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      expect(await api.twoStepEnabled(), isFalse);
+
+      final setup = await api.startTwoStepSetup();
+      expect(setup.secret, 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP');
+      expect(setup.otpauthUri, startsWith('otpauth://totp/'));
+      await expectLater(
+        api.enableTwoStep('111111'),
+        throwsA(isA<ApiException>().having((e) => e.status, 'status', 422)),
+      );
+      await api.enableTwoStep(FakeApiServer.code);
+      expect(await api.twoStepEnabled(), isTrue);
+
+      // A wrong password is the server's 401 "Wrong password.", not a lost session.
+      await expectLater(
+        api.disableTwoStep(password: 'nope', code: FakeApiServer.code),
+        throwsA(isA<ApiException>().having((e) => e.message, 'message', 'Wrong password.')),
+      );
+      expect(api.isSignedIn, isTrue);
+      await api.disableTwoStep(password: 'demo1234', code: FakeApiServer.code);
+      expect(await api.twoStepEnabled(), isFalse);
+    });
+
+    test('AppSession: signIn waits for the code, then signInWithCode loads the account', () async {
+      final server = FakeApiServer()..twoStep = true;
+      final session = AppSession(api: server.api());
+      var notified = 0;
+      session.addListener(() => notified++);
+
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      expect(session.isSignedIn, isFalse);
+      expect(session.awaitingTwoStepCode, isTrue);
+      expect(notified, greaterThan(0));
+      expect(server.requests, isNot(contains('GET /stations')));
+
+      await expectLater(session.signInWithCode('999999'), throwsA(isA<ApiException>()));
+      expect(session.isSignedIn, isFalse);
+      expect(session.awaitingTwoStepCode, isTrue);
+
+      // Typed with a space and Urdu digits: sent as plain "123456".
+      await session.signInWithCode('۱۲۳ ۴۵۶');
+      expect(session.isSignedIn, isTrue);
+      expect(session.awaitingTwoStepCode, isFalse);
+      expect(session.currentStation!.name, 'Amir Filling, Pattoki');
+      expect(session.staff, hasLength(2));
+      expect(session.hasDataFor('3'), isTrue);
+      session.dispose();
+    });
+
+    test('AppSession: going back, or signing out, forgets a sign-in that waits for its code', () async {
+      final server = FakeApiServer()..twoStep = true;
+      final session = AppSession(api: server.api());
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      session.cancelTwoStep();
+      expect(session.awaitingTwoStepCode, isFalse);
+
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      session.signOut();
+      expect(session.awaitingTwoStepCode, isFalse);
+      session.dispose();
+    });
+
+    test("AppSession: the settings go to the server; the demo data has none", () async {
+      final server = FakeApiServer();
+      final session = AppSession(api: server.api());
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      expect(await session.twoStepEnabled(), isFalse);
+      await session.startTwoStepSetup();
+      await session.enableTwoStep('123 456');
+      expect(server.twoStep, isTrue);
+      await session.disableTwoStep(password: 'demo1234', code: '123456');
+      expect(server.twoStep, isFalse);
+      session.dispose();
+
+      final demo = AppSession()..signInDemo(email: 'owner@parco.example');
+      await expectLater(demo.twoStepEnabled(), throwsA(isA<ApiException>()));
+      expect(demo.awaitingTwoStepCode, isFalse);
+      demo.dispose();
+    });
+  });
+
+  group('Server address', () {
+    test('ApiClient: useServerAddress sends every request to that server, null goes back', () async {
+      final server = FakeApiServer();
+      final api = server.api();
+      api.useServerAddress('https://abroad.trycloudflare.com');
+      expect(api.baseUrl, 'https://abroad.trycloudflare.com');
+      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.stations();
+      expect(server.origins, everyElement('https://abroad.trycloudflare.com'));
+
+      api.useServerAddress(null);
+      expect(api.baseUrl, defaultApiBaseUrl());
+    });
+
+    test('AppSession: a saved address is used at start-up', () async {
+      final store = MemoryAddressStore('https://saved.trycloudflare.com');
+      final server = FakeApiServer();
+      final session = AppSession(api: server.api(), addressStore: store);
+      expect(session.serverAddress, 'http://api.test');
+      expect(session.hasSavedServerAddress, isFalse);
+
+      await session.loadServerAddress();
+      expect(session.serverAddress, 'https://saved.trycloudflare.com');
+      expect(session.hasSavedServerAddress, isTrue);
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      expect(server.origins.toSet(), {'https://saved.trycloudflare.com'});
+      session.dispose();
+    });
+
+    test('AppSession: a broken saved address is ignored', () async {
+      final session = AppSession(api: FakeApiServer().api(), addressStore: MemoryAddressStore('not an address'));
+      await session.loadServerAddress();
+      expect(session.serverAddress, 'http://api.test');
+      expect(session.hasSavedServerAddress, isFalse);
+      session.dispose();
+    });
+
+    test('AppSession: setServerAddress checks, tidies and saves it; null goes back to the default', () async {
+      final store = MemoryAddressStore();
+      final session = AppSession(api: FakeApiServer().api(), addressStore: store);
+      expect(session.canChangeServer, isTrue);
+
+      expect(await session.setServerAddress('trycloudflare.com'), isFalse); // no https://
+      expect(await session.setServerAddress('https://x.trycloudflare.com/stations'), isFalse); // a path
+      expect(store.saves, 0);
+
+      expect(await session.setServerAddress('  https://Abroad.TryCloudflare.com/  '), isTrue);
+      expect(session.serverAddress, 'https://abroad.trycloudflare.com');
+      expect(store.saved, 'https://abroad.trycloudflare.com');
+
+      expect(await session.setServerAddress(null), isTrue);
+      expect(session.serverAddress, defaultApiBaseUrl());
+      expect(session.hasSavedServerAddress, isFalse);
+      expect(store.saved, isNull);
+      session.dispose();
+    });
+
+    test("AppSession: the server can't change while signed in, nor on demo data", () async {
+      final store = MemoryAddressStore();
+      final session = AppSession(api: FakeApiServer().api(), addressStore: store);
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      expect(session.canChangeServer, isFalse);
+      expect(await session.setServerAddress('https://other.trycloudflare.com'), isFalse);
+      expect(session.serverAddress, 'http://api.test');
+      session.dispose();
+
+      final demo = AppSession(addressStore: store);
+      expect(demo.canChangeServer, isFalse);
+      expect(demo.serverAddress, isNull);
+      expect(await demo.setServerAddress('https://other.trycloudflare.com'), isFalse);
+      expect(store.saves, 0);
+      demo.dispose();
+    });
+
+    test('a slow start-up load never undoes an address chosen meanwhile', () async {
+      final store = MemoryAddressStore('https://old.trycloudflare.com');
+      final session = AppSession(api: FakeApiServer().api(), addressStore: store);
+      final loading = session.loadServerAddress();
+      await session.setServerAddress('https://new.trycloudflare.com');
+      await loading;
+      expect(session.serverAddress, 'https://new.trycloudflare.com');
       session.dispose();
     });
   });

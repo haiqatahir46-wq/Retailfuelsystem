@@ -42,9 +42,7 @@ class StationsAddedScreen extends StatelessWidget {
                 decoration: const BoxDecoration(color: AppColors.cardBackground),
                 child: ClipPath(
                   clipper: const WaveClipper(),
-                  child: SizedBox.expand(
-                    child: stationImage ?? const StationPhoto(),
-                  ),
+                  child: SizedBox.expand(child: stationImage ?? const StationPhoto()),
                 ),
               ),
             ),
@@ -69,20 +67,12 @@ class StationsAddedScreen extends StatelessWidget {
                         color: AppColors.statusDispensing.withValues(alpha: 0.12),
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(
-                        Icons.check,
-                        color: AppColors.statusDispensing,
-                        size: 30,
-                      ),
+                      child: const Icon(Icons.check, color: AppColors.statusDispensing, size: 30),
                     ),
                     const Text(
                       'Station Added',
                       textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.primaryText,
-                      ),
+                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: AppColors.primaryText),
                     ),
                     const SizedBox(height: 6),
                     const Text(
@@ -117,13 +107,8 @@ class StationsAddedScreen extends StatelessWidget {
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size.fromHeight(48),
                           foregroundColor: AppColors.secondaryText,
-                          side: const BorderSide(
-                            color: AppColors.borderDivider,
-                            width: 1.5,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
+                          side: const BorderSide(color: AppColors.borderDivider, width: 1.5),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                         ),
                         child: const Text(
                           '+ Add Another Station',
@@ -140,17 +125,11 @@ class StationsAddedScreen extends StatelessWidget {
                         foregroundColor: Colors.white,
                         elevation: 6,
                         shadowColor: AppColors.brandRed.withValues(alpha: 0.4),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
                       child: const Text(
                         'Continue to Dashboard',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.3,
-                        ),
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, letterSpacing: 0.3),
                       ),
                     ),
                   ],
@@ -218,11 +197,7 @@ class _StationCard extends StatelessWidget {
                   station.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.primaryText,
-                  ),
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.primaryText),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -240,27 +215,28 @@ class _StationCard extends StatelessWidget {
           ),
           // The same 36dp circle as before, inside a 48dp tap target (the
           // recommended minimum); the tooltip names it for a screen reader
-          // too.
-          Tooltip(
-            message: 'Edit station',
-            child: Material(
-              type: MaterialType.transparency,
-              child: InkResponse(
-                onTap: onEdit,
-                radius: 24,
-                child: SizedBox.square(
-                  dimension: 48,
-                  child: Center(
-                    child: Ink(
-                      padding: const EdgeInsets.all(9),
-                      decoration: const BoxDecoration(color: AppColors.cardBackground, shape: BoxShape.circle),
-                      child: const Icon(Icons.edit_outlined, color: AppColors.secondaryText, size: 18),
+          // too. Hidden while there is no edit to open.
+          if (onEdit != null)
+            Tooltip(
+              message: 'Edit station',
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkResponse(
+                  onTap: onEdit,
+                  radius: 24,
+                  child: SizedBox.square(
+                    dimension: 48,
+                    child: Center(
+                      child: Ink(
+                        padding: const EdgeInsets.all(9),
+                        decoration: const BoxDecoration(color: AppColors.cardBackground, shape: BoxShape.circle),
+                        child: const Icon(Icons.edit_outlined, color: AppColors.secondaryText, size: 18),
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
         ],
       ),
     );

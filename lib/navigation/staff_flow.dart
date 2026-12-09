@@ -28,7 +28,13 @@ class StaffFlow extends StatelessWidget {
                 if (!isTopRoute(context)) return;
                 final saved = await runServerAction(
                   context,
-                  () => session.addStaff(name: values.fullName, role: 'Attendant', phone: values.contactNumber),
+                  () => session.addStaff(
+                    name: values.fullName,
+                    role: 'Attendant',
+                    phone: values.contactNumber,
+                    cnic: values.cnic,
+                    email: values.email,
+                  ),
                 );
                 if (saved && context.mounted) Navigator.of(context).pop();
               },
