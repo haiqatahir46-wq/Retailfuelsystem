@@ -32,6 +32,7 @@ Every calculation is in one file, [app/calculations.py](app/calculations.py). [A
 | `migrations/`, `seed/` | The schema migrations and the demo data. `001` is the same file the Dart backend uses; `002`–`007` add the station device password, the AI agent's fills, two-step login, an index on every foreign key, rules the database keeps itself (a real fuel grade, stock counted once and in the right direction, one current price per grade, nothing linked across stations), and a CNIC unique per owner. |
 | `tests/` | Unit tests: calculations, validation, settings, the HTTP layer and the AI sales agent, against in-memory fakes of the databases and of Claude. |
 | `audit/` | The independent audit (`python -m audit`) and its own test (`python -m audit.mutation_test`), plus two read-only database checks: `db_probe.py` (settings, sizes, missing indexes, security) and `db_timing.py` (how fast typical lookups are). |
+| `mpi_analytics/`, `run_mpi.bat` | Parallel and distributed processing with MPI (mpi4py on MS-MPI): the sales analysis and the stock check split across several processes. See [Parallel analytics with MPI](#parallel-analytics-with-mpi). |
 | `postman/` | The Postman collection and environment. |
 | `AUDIT_REPORT.md` | The audit report: what was checked, how, and what was found. |
 | `N8N_AGENT_AUDIT.md` | The audit report of the AI agent in n8n. |
@@ -96,6 +97,31 @@ Run these from `C:\Flutter\petrolpump_flutter\backend`. `py` below stands for `.
 | `py -m app.make_app_role` | Gives the server its own limited PostgreSQL account, `parco_app` (already done): it can read and write rows but not change or drop tables, switch off checks or read files on this PC. `.env` then holds `DB_USER=parco_app` and the administrator as `DB_ADMIN_USER`/`DB_ADMIN_PASSWORD`, which only migrations and backups use. Run again to give `parco_app` a new password. |
 | `py -m audit.db_probe` | A read-only health check of the database: settings, who may connect, each table's rows and size, foreign keys without an index, duplicate indexes and how passwords are kept. |
 | `py -m audit.db_timing` | Times five typical lookups and shows whether each uses an index or reads the whole table. Read-only. |
+
+## Parallel analytics with MPI
+
+The sales analysis and the stock check can run as several cooperating processes with **MPI** (Message Passing Interface), through `mpi4py` on Microsoft MPI. It reads the real database; it changes nothing.
+
+**Double-click `run_mpi.bat`** (4 processes; `run_mpi.bat 2` for 2). The first time it installs `mpi4py` (`requirements-mpi.txt`); Microsoft MPI must be installed already. By hand: `mpiexec -n 4 .venv\Scripts\python.exe -m mpi_analytics`.
+
+What happens:
+
+1. **Process 0 reads** the completed sales and every tank's stock movements from PostgreSQL. The other processes never touch the database.
+2. **Sales, data parallel:** process 0 splits the sales into equal shares and sends one to each process (`scatter`). Each adds up litres, revenue and the number of sales per station and fuel for today, 7 days, 28 days and all time, and re-checks that every total = litres x price. The partial totals come back (`gather`), the counts are added (`reduce`) and process 0 merges them.
+3. **Stock check, master-worker:** process 0 hands out one tank at a time, biggest first, to whichever worker is free (`send`/`recv`); each replays its tank's movements to check it never went below 0 or above capacity.
+4. **Proof:** the parallel answer must equal one process doing all the work and PostgreSQL's own `GROUP BY`, to the paisa; it prints `VERIFIED`. If any process fails, the whole job is aborted (`MPI.Abort`), so nothing waits forever.
+
+Amounts travel as whole numbers of hundredths (12.34 L -> 1234), never floating point, so every sum is exact.
+
+| Command | What it does |
+|---|---|
+| `mpiexec -n 4 py -m mpi_analytics` | The analysis on the real data with 4 processes. |
+| `mpiexec -n 4 py -m mpi_analytics --selftest` | The same on 20,000 made-up sales, without the database. |
+| `mpiexec -n 4 py -m mpi_analytics --scale 200` | 200 times the work (1.46 million sales), to measure speedup. |
+| `py -m mpi_analytics.bench` | Runs 1, 2 and 4 processes at 3 data sizes and writes [MPI_RESULTS.md](MPI_RESULTS.md) (time, speedup, efficiency). |
+| `py -m pytest tests/test_mpi_analytics.py` | Its tests, including real `mpiexec` runs. |
+
+The manual tests are in [MPI_MANUAL_TESTS.md](MPI_MANUAL_TESTS.md).
 
 ## Using it with the Flutter app
 
