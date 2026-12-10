@@ -1,9 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:petrolpump_flutter/navigation/login_flow.dart';
 import 'package:petrolpump_flutter/navigation/main_tabs_flow.dart';
 import 'package:petrolpump_flutter/screens/create_reorder_screen.dart';
 import 'package:petrolpump_flutter/screens/help_center_screen.dart';
+import 'package:petrolpump_flutter/screens/login_screen.dart';
+import 'package:petrolpump_flutter/screens/server_address_dialog.dart';
 import 'package:petrolpump_flutter/screens/threshold_screen.dart';
+import 'package:petrolpump_flutter/screens/two_step_code_screen.dart';
+import 'package:petrolpump_flutter/screens/two_step_settings_screen.dart';
 import 'package:petrolpump_flutter/state/app_session.dart';
 
 /// Pumps the main tabs on a [width] x [height] phone with the system text
@@ -165,6 +171,113 @@ void main() {
     session.selectStation(station.id);
     await tester.pumpAndSettle();
     await _visitEverything(tester);
+  });
+
+  testWidgets('Login, both sides of its Owner / Station ID switch, fits 320 x 800 with text at 130%', (tester) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final session = AppSession();
+    addTearDown(session.dispose);
+    await tester.pumpWidget(AppSessionScope(session: session, child: const MaterialApp(home: LoginFlow())));
+    await tester.pumpAndSettle();
+    _expectNoOverflow(tester, 'Login, owner');
+    // The switch's labels are drawn whole, not cut off.
+    for (final label in ['Owner', 'Station ID']) {
+      final text = find.descendant(of: find.byType(SegmentedButton<SignInMode>), matching: find.text(label));
+      expect(tester.renderObject<RenderParagraph>(text).didExceedMaxLines, isFalse, reason: label);
+    }
+
+    await tester.tap(find.text('Station ID'));
+    await tester.pumpAndSettle();
+    // With every error showing, too. (Sign In is below the fold here.)
+    final signIn = find.widgetWithText(ElevatedButton, 'Sign In');
+    await tester.ensureVisible(signIn);
+    await tester.pumpAndSettle();
+    await tester.tap(signIn);
+    await tester.pumpAndSettle();
+    expect(find.text('Enter your station ID'), findsOneWidget);
+    _expectNoOverflow(tester, 'Login, station, with errors');
+  });
+
+  testWidgets('two-step login and the server address fit 320 x 800 with text at 130%', (tester) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    Future<void> check(Widget home, String where, {String? submit, bool settles = true}) async {
+      await tester.pumpWidget(MaterialApp(home: home));
+      // A spinner never settles.
+      settles ? await tester.pumpAndSettle() : await tester.pump();
+      _expectNoOverflow(tester, where);
+      if (submit == null) return;
+      // With every error showing, too.
+      final button = find.text(submit);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      _expectNoOverflow(tester, '$where, with errors');
+    }
+
+    const longAddress = 'https://wealthy-gardening-commission-attempts.trycloudflare.com';
+    await check(
+      LoginScreen(onSignIn: (_, _) {}, onStationSignIn: (_, _) {}, serverAddress: longAddress, onServerAddressTap: () {}),
+      'Login with a long server address',
+    );
+    // The page's own scroll view (each text field has a Scrollable too).
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('server-address-button')),
+      100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    _expectNoOverflow(tester, 'Login, scrolled to the server address');
+
+    await check(TwoStepCodeScreen(onVerify: (_) {}, onBack: () {}), 'Two-step code', submit: 'Verify');
+    await check(const TwoStepSettingsScreen(enabled: null), 'Two-step login, loading', settles: false);
+    await check(
+      const TwoStepSettingsScreen(enabled: null, loadError: "Can't reach the server. Check that it is running, then try again."),
+      'Two-step login, failed',
+    );
+    await check(const TwoStepSettingsScreen(enabled: false), 'Two-step login, off');
+    await check(
+      TwoStepSettingsScreen(
+        enabled: false,
+        setupSecret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+        setupUri: 'otpauth://totp/PARCO%20Fuel%20System%3Aowner?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+        onEnable: (_) {},
+      ),
+      'Two-step login, setting up',
+      submit: 'Turn on',
+    );
+    await check(
+      TwoStepSettingsScreen(enabled: true, onDisable: (_, _) {}),
+      'Two-step login, on',
+      submit: 'Turn off two-step login',
+    );
+
+    await check(
+      Builder(
+        builder: (context) => TextButton(
+          onPressed: () => showDialog<void>(
+            context: context,
+            builder: (_) => const ServerAddressDialog(current: longAddress, isCustom: true),
+          ),
+          child: const Text('open'),
+        ),
+      ),
+      'Server address dialog',
+      submit: 'open',
+    );
+    await tester.enterText(find.byType(EditableText), 'name.trycloudflare.com');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Start the address with https://'), findsOneWidget);
+    _expectNoOverflow(tester, 'Server address dialog, with its error');
   });
 
   testWidgets('the drawer scrolls instead of overflowing in landscape', (tester) async {

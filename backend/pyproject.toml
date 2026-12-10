@@ -1,0 +1,13 @@
+[project]
+name = "parco-fuel-backend"
+version = "1.0.0"
+description = "PARCO Fuel System backend: a FastAPI server on PostgreSQL and Redis"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # FastAPI's TestClient still uses httpx; harmless here.
+    "ignore::DeprecationWarning:fastapi.testclient",
+    "ignore:Using `httpx` with `starlette.testclient`",
+]

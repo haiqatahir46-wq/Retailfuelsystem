@@ -8,8 +8,6 @@ import 'package:petrolpump_flutter/screens/help_center_screen.dart';
 import 'package:petrolpump_flutter/screens/login_screen.dart';
 import 'package:petrolpump_flutter/screens/profile_screen.dart';
 import 'package:petrolpump_flutter/screens/settings_screen.dart';
-import 'package:petrolpump_flutter/screens/staff_form_screen.dart';
-import 'package:petrolpump_flutter/screens/staff_management_screen.dart';
 import 'package:petrolpump_flutter/screens/threshold_screen.dart';
 import 'package:petrolpump_flutter/state/app_session.dart';
 import 'package:petrolpump_flutter/widgets/app_text_field.dart';
@@ -83,6 +81,91 @@ void main() {
     expect(find.text('Revenue Today (PKR)'), findsOneWidget);
     expect(find.text('1,512,000'), findsOneWidget);
     expect(fresh.owner!.email, 'amir@gmail.com');
+  });
+
+  testWidgets("signing in with a Station ID opens that station only, without the owner's tools", (tester) async {
+    _useTallSurface(tester);
+    final fresh = AppSession();
+    addTearDown(fresh.dispose);
+    await tester.pumpWidget(AppSessionScope(session: fresh, child: const MaterialApp(home: LoginFlow())));
+
+    await tester.tap(find.text('Station ID'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(AppTextField, 'Email / Username'), findsNothing);
+    expect(find.text("Use your station's own ID and password"), findsOneWidget);
+
+    // The ID is checked before anything is sent.
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Sign In'));
+    await tester.pump();
+    expect(find.text('Enter your station ID'), findsOneWidget);
+    await tester.enterText(_field('Station ID'), 'abc');
+    await tester.pump();
+    expect(find.text('A station ID is a number, e.g. 34'), findsOneWidget);
+    expect(fresh.isSignedIn, isFalse);
+
+    await tester.enterText(_field('Station ID'), '2');
+    await tester.enterText(_field('Password'), 'Station-Pass');
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Sign In'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MainTabsFlow), findsOneWidget);
+    expect(fresh.isStationSignIn, isTrue);
+    expect(fresh.stations.map((s) => s.id), ['station-2']);
+    expect(find.text('Demo Station 2'), findsOneWidget);
+
+    // The drawer names the station, not the owner's email.
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    expect(find.text('Station ID station-2'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    // Select Station: just this station, with no Add Station or edit pencils.
+    await _goToTab(tester, 'Stock');
+    await tester.tap(find.text('Demo Station 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Station'), findsOneWidget);
+    expect(find.text('Amir Filling, Pattoki'), findsNothing);
+    expect(find.text('+ Add Station'), findsNothing);
+    expect(find.byTooltip('Edit location'), findsNothing);
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+
+    // Profile: no Staff Management (staff isn't part of the app).
+    await _goToTab(tester, 'Dashboard');
+    await tester.tap(find.byTooltip('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileScreen), findsOneWidget);
+    expect(find.text('Staff Management'), findsNothing);
+    expect(find.text('Help & Support'), findsOneWidget);
+  });
+
+  testWidgets('the Owner / Station ID switch keeps what was typed on each side', (tester) async {
+    _useTallSurface(tester);
+    final fresh = AppSession();
+    addTearDown(fresh.dispose);
+    await tester.pumpWidget(AppSessionScope(session: fresh, child: const MaterialApp(home: LoginFlow())));
+
+    // An owner's failed attempt shows its errors (each the same words as
+    // its field's hint)...
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Sign In'));
+    await tester.pump();
+    expect(find.text('Enter your password'), findsNWidgets(2));
+    await tester.enterText(_field('Email / Username'), 'amir@gmail.com');
+
+    // ...which don't follow onto the Station ID side, and back again the
+    // email is still there.
+    await tester.tap(find.text('Station ID'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter your password'), findsNothing);
+    await tester.enterText(_field('Station ID'), '34');
+    await tester.tap(find.text('Owner'));
+    await tester.pumpAndSettle();
+    expect(find.text('amir@gmail.com'), findsOneWidget);
+    await tester.tap(find.text('Station ID'));
+    await tester.pumpAndSettle();
+    expect(find.text('34'), findsOneWidget);
+    expect(fresh.isSignedIn, isFalse);
   });
 
   testWidgets('text typed on Logs survives switching to Dashboard and back', (tester) async {
@@ -277,26 +360,6 @@ void main() {
     expect(find.byType(ProfileScreen), findsNothing);
     expect(find.byType(MainTabsFlow), findsOneWidget);
     expect(find.text('Recent Purchased Orders'), findsOneWidget);
-  });
-
-  testWidgets('a double tap on Add Staff opens one form, not two', (tester) async {
-    await _openTabs(tester, session);
-    await tester.tap(find.byTooltip('Profile'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Staff Management'));
-    await tester.pumpAndSettle();
-    expect(find.byType(StaffManagementScreen), findsOneWidget);
-
-    // Both taps land before a frame: the second finds Staff no longer the
-    // top route (isTopRoute) and does nothing.
-    await tester.tap(find.text('+ Add Staff'));
-    await tester.tap(find.text('+ Add Staff'));
-    await tester.pumpAndSettle();
-    expect(find.byType(StaffFormScreen, skipOffstage: false), findsOneWidget);
-
-    await tester.tap(find.byIcon(Icons.arrow_back));
-    await tester.pumpAndSettle();
-    expect(find.byType(StaffManagementScreen), findsOneWidget);
   });
 
   testWidgets('logging out from the drawer clears the session and lands on Login', (tester) async {

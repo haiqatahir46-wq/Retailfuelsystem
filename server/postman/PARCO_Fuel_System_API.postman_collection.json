@@ -78,6 +78,46 @@
     {
       "key": "lockoutEmail",
       "value": ""
+    },
+    {
+      "key": "stationPassword",
+      "value": "Station-Test-2026"
+    },
+    {
+      "key": "deviceToken",
+      "value": ""
+    },
+    {
+      "key": "deviceNozzleId",
+      "value": ""
+    },
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "email",
+      "value": "owner@parco.example"
+    },
+    {
+      "key": "password",
+      "value": "demo1234"
+    },
+    {
+      "key": "otherNozzleId",
+      "value": ""
+    },
+    {
+      "key": "stationToken",
+      "value": ""
+    },
+    {
+      "key": "otherStationId",
+      "value": ""
+    },
+    {
+      "key": "fillNozzleId",
+      "value": ""
     }
   ],
   "item": [
@@ -1285,170 +1325,6 @@
       ]
     },
     {
-      "name": "9. Staff",
-      "description": "The owner's staff; a CNIC can only be registered once.",
-      "item": [
-        {
-          "name": "List staff",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "staff"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"Every person has a name, role and status\", () => pm.response.json().forEach(m => {",
-                  "  pm.expect(m).to.include.keys(\"id\", \"name\", \"role\", \"phone\", \"status\");",
-                  "  pm.expect([\"active\", \"on_leave\"]).to.include(m.status);",
-                  "}));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Add staff",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "staff"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"name\": \"Postman Tester\",\n  \"phone\": \"0300-1234567\",\n  \"cnic\": \"{{staffCnic}}\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// A fresh CNIC every run, so the CNIC-is-unique rule doesn't refuse it.",
-                  "const digits = n => Array.from({length: n}, () => Math.floor(Math.random() * 10)).join(\"\");",
-                  "pm.collectionVariables.set(\"staffCnic\", `35202-${digits(7)}-${digits(1)}`);"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 201\", () => pm.response.to.have.status(201));",
-                  "const m = pm.response.json();",
-                  "pm.test(\"Added as an active Attendant\", () => {",
-                  "  pm.expect(m.name).to.eql(\"Postman Tester\");",
-                  "  pm.expect(m.role).to.eql(\"Attendant\");",
-                  "  pm.expect(m.status).to.eql(\"active\");",
-                  "});"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Add staff - same CNIC again",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "staff"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"name\": \"Someone Else\",\n  \"phone\": \"0301-0000000\",\n  \"cnic\": \"{{staffCnic}}\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 409\", () => pm.response.to.have.status(409));",
-                  "pm.test(\"Error says: already registered\", () => pm.expect(pm.response.json().error).to.include(\"already registered\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Add staff - phone missing",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "staff"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"name\": \"No Phone\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
-                  "pm.test(\"Error says: \\\"phone\\\" is required.\", () => pm.expect(pm.response.json().error).to.include(\"\\\"phone\\\" is required.\"));"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
       "name": "10. Sign up",
       "description": "Creating an account. Each run creates one test account, postman-<time>@example.com.",
       "item": [
@@ -1669,7 +1545,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
-                  "pm.test(\"Error says: at least 6 characters\", () => pm.expect(pm.response.json().error).to.include(\"at least 6 characters\"));"
+                  "pm.test(\"Error says: at least 8 characters\", () => pm.expect(pm.response.json().error).to.include(\"at least 8 characters\"));"
                 ]
               }
             }
@@ -1774,7 +1650,1602 @@
       ]
     },
     {
-      "name": "12. Log out",
+      "name": "12. Station device",
+      "description": "The gas station's Arduino (ESP32): it signs in with the station's own ID and password, then sends pump readings that the backend keeps in Redis. This folder runs on its own too (Run folder): it signs the owner in first.",
+      "item": [
+        {
+          "name": "Owner signs in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"token\", pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner lists stations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const stations = pm.response.json();",
+                  "pm.test(\"At least two stations\", () => pm.expect(stations.length).to.be.at.least(2));",
+                  "if (!pm.collectionVariables.get(\"stationId\")) pm.collectionVariables.set(\"stationId\", stations[0].id);",
+                  "const other = stations.find(s => s.id !== pm.collectionVariables.get(\"stationId\") && s.nozzles.length);",
+                  "pm.collectionVariables.set(\"otherNozzleId\", other.nozzles[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner sets the station's password",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/device-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "device-password"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device signs in - wrong password",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stationId\": \"{{stationId}}\",\n  \"password\": \"wrong-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error says: Wrong station ID or password.\", () => pm.expect(pm.response.json().error).to.eql(\"Wrong station ID or password.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device signs in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stationId\": \"{{stationId}}\",\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"A 64-character token for this station\", () => {",
+                  "  pm.expect(body.token).to.have.lengthOf(64);",
+                  "  pm.expect(body.station.id).to.eql(pm.collectionVariables.get(\"stationId\"));",
+                  "});",
+                  "pm.collectionVariables.set(\"deviceToken\", body.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device lists its nozzles",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/nozzles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "nozzles"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const nozzles = pm.response.json();",
+                  "pm.test(\"The station's nozzles\", () => pm.expect(nozzles).to.not.be.empty);",
+                  "pm.collectionVariables.set(\"deviceNozzleId\", nozzles[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device sends a reading",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{deviceNozzleId}}/live",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{deviceNozzleId}}",
+                "live"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"dispensing\",\n  \"litres\": 12.5,\n  \"flowRate\": 32.4\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner sees the reading",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/nozzles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "nozzles"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const n = pm.response.json().find(x => x.id === pm.collectionVariables.get(\"deviceNozzleId\"));",
+                  "pm.test(\"The reading from Redis is on the nozzle\", () => {",
+                  "  pm.expect(n.status).to.eql(\"dispensing\");",
+                  "  pm.expect(n.litres).to.eql(12.5);",
+                  "  pm.expect(n.flowRate).to.eql(32.4);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A bad reading is refused",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{deviceNozzleId}}/live",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{deviceNozzleId}}",
+                "live"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"pumping\",\n  \"litres\": 1,\n  \"flowRate\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error says: \\\"status\\\" must be dispensing, idle or fault.\", () => pm.expect(pm.response.json().error).to.eql(\"\\\"status\\\" must be dispensing, idle or fault.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Another station's nozzle is refused",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{otherNozzleId}}/live",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{otherNozzleId}}",
+                "live"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"dispensing\",\n  \"litres\": 1,\n  \"flowRate\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"Error says: Nozzle not found.\", () => pm.expect(pm.response.json().error).to.eql(\"Nozzle not found.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device can't open owner pages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device logs out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "logout"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device token no longer works",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/nozzles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "nozzles"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "13. Station sign-in",
+      "description": "People sign in to the app with a station's own ID and password (the app's Station ID login). That session sees only that station, and the owner-only routes refuse it. Runs on its own too (Run folder): it signs the owner in and sets the station's password first.",
+      "item": [
+        {
+          "name": "Owner signs in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"token\", pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner lists stations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const stations = pm.response.json();",
+                  "pm.test(\"At least two stations\", () => pm.expect(stations.length).to.be.at.least(2));",
+                  "if (!pm.collectionVariables.get(\"stationId\")) pm.collectionVariables.set(\"stationId\", stations[0].id);",
+                  "const other = stations.find(s => s.id !== pm.collectionVariables.get(\"stationId\"));",
+                  "pm.collectionVariables.set(\"otherStationId\", other.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner sets the station's password",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/device-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "device-password"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Station sign-in - wrong password",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/station-login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "station-login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stationId\": \"{{stationId}}\",\n  \"password\": \"wrong-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error says: Wrong station ID or password.\", () => pm.expect(pm.response.json().error).to.eql(\"Wrong station ID or password.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Station signs in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/station-login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "station-login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stationId\": \"{{stationId}}\",\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"A 64-character token for this station, without the owner's email\", () => {",
+                  "  pm.expect(body.token).to.have.lengthOf(64);",
+                  "  pm.expect(body.station.id).to.eql(pm.collectionVariables.get(\"stationId\"));",
+                  "  pm.expect(body.owner.email).to.eql(\"\");",
+                  "});",
+                  "pm.collectionVariables.set(\"stationToken\", body.token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "It sees only its own station",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stationToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"One station: its own\", () => pm.expect(pm.response.json().map(s => s.id)).to.eql([pm.collectionVariables.get(\"stationId\")]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Its own station's tanks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/tanks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "tanks"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stationToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Three tanks\", () => pm.expect(pm.response.json()).to.have.lengthOf(3));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Another station is hidden",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{otherStationId}}/tanks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{otherStationId}}",
+                "tanks"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stationToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"Error says: Station not found.\", () => pm.expect(pm.response.json().error).to.eql(\"Station not found.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "It can't change the station password",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/device-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "device-password"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stationToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"hijacked-pass\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Error says: Only the owner can do this. Sign in with the owner's email and password.\", () => pm.expect(pm.response.json().error).to.eql(\"Only the owner can do this. Sign in with the owner's email and password.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "It can't add a station",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stationToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Not allowed\",\n  \"nozzleCounts\": {\n    \"Petrol\": 1\n  },\n  \"capacities\": {\n    \"Petrol\": 1000\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 403\", () => pm.response.to.have.status(403));",
+                  "pm.test(\"Error says: Only the owner can do this. Sign in with the owner's email and password.\", () => pm.expect(pm.response.json().error).to.eql(\"Only the owner can do this. Sign in with the owner's email and password.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Station signs out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "logout"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stationToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Its token no longer works",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{stationToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error says: Your session has expired. Please sign in again.\", () => pm.expect(pm.response.json().error).to.eql(\"Your session has expired. Please sign in again.\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "14. AI sales agent",
+      "description": "When a pump finishes a fill, the station's device sends it to POST /nozzles/<id>/fills. It waits in Redis for the AI sales agent (python -m agent), which finds the product and decides whether it is a sale. These requests check the API side; the agent need not be running. The fill sent here is a 0.25 L pump test, which the agent should flag rather than save. Runs on its own too (Run folder): it signs the owner and the device in first.",
+      "item": [
+        {
+          "name": "Owner signs in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"token\", pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner lists stations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const stations = pm.response.json();",
+                  "pm.test(\"At least two stations, with nozzles\", () => {",
+                  "  pm.expect(stations.length).to.be.at.least(2);",
+                  "  stations.slice(0, 2).forEach(s => pm.expect(s.nozzles.length).to.be.above(0));",
+                  "});",
+                  "if (!pm.collectionVariables.get(\"stationId\")) pm.collectionVariables.set(\"stationId\", stations[0].id);",
+                  "const own = stations.find(s => s.id === pm.collectionVariables.get(\"stationId\"));",
+                  "const other = stations.find(s => s.id !== own.id);",
+                  "pm.collectionVariables.set(\"fillNozzleId\", own.nozzles[0].id);",
+                  "pm.collectionVariables.set(\"otherNozzleId\", other.nozzles[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner sets the station's password",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/device-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "device-password"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device signs in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "login"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stationId\": \"{{stationId}}\",\n  \"password\": \"{{stationPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"deviceToken\", pm.response.json().token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device sends a finished fill",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{fillNozzleId}}/fills",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{fillNozzleId}}",
+                "fills"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"litres\": 0.25\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 202\", () => pm.response.to.have.status(202));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"A Redis stream id, waiting for the agent\", () => {",
+                  "  pm.expect(body.fillId).to.match(/^\\d+-\\d+$/);",
+                  "  pm.expect(body.status).to.eql(\"waiting for the AI sales agent\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fill for another station's nozzle",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{otherNozzleId}}/fills",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{otherNozzleId}}",
+                "fills"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"litres\": 5\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"Error says: Nozzle not found.\", () => pm.expect(pm.response.json().error).to.eql(\"Nozzle not found.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fill of 0 litres",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{fillNozzleId}}/fills",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{fillNozzleId}}",
+                "fills"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"litres\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error says: \\\"litres\\\" must be more than 0.\", () => pm.expect(pm.response.json().error).to.eql(\"\\\"litres\\\" must be more than 0.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fill without litres",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/nozzles/{{fillNozzleId}}/fills",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "nozzles",
+                "{{fillNozzleId}}",
+                "fills"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"Error says: \\\"litres\\\" must be a number.\", () => pm.expect(pm.response.json().error).to.eql(\"\\\"litres\\\" must be a number.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Owner sees the agent's decisions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/fills",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "fills"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Whether the agent runs, and its decisions\", () => {",
+                  "  pm.expect(body.agentRunning).to.be.a(\"boolean\");",
+                  "  pm.expect(body.fills).to.be.an(\"array\");",
+                  "  body.fills.forEach(f => {",
+                  "    pm.expect([\"saved\", \"flagged\"]).to.include(f.decision);",
+                  "    pm.expect([\"Petrol\", \"Diesel\", \"Hi-Octane\"]).to.include(f.product);",
+                  "    pm.expect(f.reason).to.be.a(\"string\").and.not.be.empty;",
+                  "    pm.expect(f.saleId === null).to.eql(f.decision === \"flagged\");",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "The device can't read the decisions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/stations/{{stationId}}/fills",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "stations",
+                "{{stationId}}",
+                "fills"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"Error says: Your session has expired. Please sign in again.\", () => pm.expect(pm.response.json().error).to.eql(\"Your session has expired. Please sign in again.\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Device signs out",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/device/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "device",
+                "logout"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{deviceToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 204\", () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "15. Log out",
       "description": "Ending the session; the token stops working at once.",
       "item": [
         {

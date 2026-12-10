@@ -1,9 +1,10 @@
 enum SalesReportPeriod { today, weekly, monthly, yearly }
 
-// ---- The pricing model. Revenue is ALWAYS derived from litres - never
-// stored as a separate number - so it can never drift out of sync with
-// the litres it's supposed to represent. Swap these for real per-station
-// prices (e.g. from FMS-06's price_history) when wiring up live data. ----
+// ---- Today's prices (PKR per litre). With the server, sales revenue is
+// what each sale was charged (PeriodSales.petrolRs and the rest, from the
+// server's price list), so a price change never rewrites old sales; these
+// price the demo data, and the Logs form's Total Amount before it is
+// saved (the server then prices the entry itself). ----
 const kPetrolPricePerLitre = 50.0; // PKR/L
 const kDieselPricePerLitre = 48.0; // PKR/L
 const kHiOctanePricePerLitre = 60.0; // PKR/L
@@ -29,22 +30,35 @@ double pricePerLitre(String fuelName) {
   }
 }
 
-/// One row of sales data for a period (a day, a week, or a month) - litres
-/// only. Revenue is computed on demand via the getters below:
-/// revenue = litres × price per litre, the same formula as the FYP
-/// proposal's business rules ("Sale amount = liters sold × selling price
-/// per liter").
+/// One row of sales data for a period (a day, a week, or a month): the
+/// litres of each grade and what they were sold for.
+///
+/// With the server, the revenue is what the sales actually took, each sale
+/// at the price it was charged ([petrolRs], [dieselRs], [octaneRs], from
+/// the server), so it stays right after a price change. On the demo data,
+/// which has litres only, it is worked out as litres × today's price per
+/// litre, the FYP proposal's rule ("Sale amount = liters sold × selling
+/// price per liter").
 class PeriodSales {
   final String label;
   final double petrolL;
   final double dieselL;
   final double octaneL;
 
+  /// What each grade's sales took (PKR), as the server recorded it; null
+  /// when not known, and then worked out from the litres.
+  final double? petrolRs;
+  final double? dieselRs;
+  final double? octaneRs;
+
   const PeriodSales({
     required this.label,
     required this.petrolL,
     required this.dieselL,
     required this.octaneL,
+    this.petrolRs,
+    this.dieselRs,
+    this.octaneRs,
   });
 
   /// Combines several rows of one period into a single row, e.g. every
@@ -56,12 +70,26 @@ class PeriodSales {
     var petrol = 0.0;
     var diesel = 0.0;
     var octane = 0.0;
+    var petrolRs = 0.0;
+    var dieselRs = 0.0;
+    var octaneRs = 0.0;
     for (final r in rows) {
       petrol += r.petrolL;
       diesel += r.dieselL;
       octane += r.octaneL;
+      petrolRs += r.petrolRevenue;
+      dieselRs += r.dieselRevenue;
+      octaneRs += r.octaneRevenue;
     }
-    return PeriodSales(label: label, petrolL: petrol, dieselL: diesel, octaneL: octane);
+    return PeriodSales(
+      label: label,
+      petrolL: petrol,
+      dieselL: diesel,
+      octaneL: octane,
+      petrolRs: petrolRs,
+      dieselRs: dieselRs,
+      octaneRs: octaneRs,
+    );
   }
 
   double get totalLitres => petrolL + dieselL + octaneL;
@@ -80,10 +108,24 @@ class PeriodSales {
     }
   }
 
-  double get petrolRevenue => petrolL * kPetrolPricePerLitre;
-  double get dieselRevenue => dieselL * kDieselPricePerLitre;
-  double get octaneRevenue => octaneL * kHiOctanePricePerLitre;
+  double get petrolRevenue => petrolRs ?? petrolL * kPetrolPricePerLitre;
+  double get dieselRevenue => dieselRs ?? dieselL * kDieselPricePerLitre;
+  double get octaneRevenue => octaneRs ?? octaneL * kHiOctanePricePerLitre;
   double get totalRevenue => petrolRevenue + dieselRevenue + octaneRevenue;
+
+  /// What one grade's sales took (see [kFuelGrades]); 0 for any other name.
+  double revenueOf(String fuelName) {
+    switch (fuelName) {
+      case 'Petrol':
+        return petrolRevenue;
+      case 'Diesel':
+        return dieselRevenue;
+      case 'Hi-Octane':
+        return octaneRevenue;
+      default:
+        return 0;
+    }
+  }
 }
 
 // ---- Per-station demo data. This is the core rule of the whole sales

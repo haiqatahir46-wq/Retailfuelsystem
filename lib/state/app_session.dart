@@ -5,7 +5,6 @@ import '../data/demo_logs.dart' as demo;
 import '../data/demo_nozzles.dart' as demo;
 import '../data/demo_owner.dart';
 import '../data/demo_sales.dart' as demo;
-import '../data/demo_staff.dart';
 import '../data/demo_stations.dart';
 import '../data/demo_tanks.dart' as demo;
 import '../models/delivery_vehicle.dart';
@@ -13,15 +12,16 @@ import '../models/log_entry.dart';
 import '../models/nozzle.dart';
 import '../models/owner.dart';
 import '../models/sales.dart';
-import '../models/staff.dart';
 import '../models/station.dart';
 import '../models/tank_stock.dart';
 import '../services/api_client.dart';
+import '../services/server_address_store.dart';
+import '../services/session_store.dart';
 import '../utils/validators.dart';
 import 'ids.dart';
 
 /// Everything the signed-in owner sees and changes: who they are, their
-/// stations and which one is current, their staff, and each station's
+/// stations and which one is current, and each station's
 /// tanks, nozzles, sales, purchase orders and vehicle log.
 ///
 /// It runs in one of two modes, fixed when it's created:
@@ -45,12 +45,131 @@ import 'ids.dart';
 /// Every per-station lookup returns an empty list for a station the owner
 /// doesn't have, never another station's data.
 class AppSession extends ChangeNotifier {
-  AppSession({ApiClient? api}) : _api = api;
+  AppSession({
+    ApiClient? api,
+    ServerAddressStore addressStore = const ServerAddressStore(),
+    SessionStore sessionStore = const SessionStore(),
+  })  : _api = api,
+        _addressStore = addressStore,
+        _sessionStore = sessionStore;
 
   final ApiClient? _api;
+  final ServerAddressStore _addressStore;
+  final SessionStore _sessionStore;
+
+  /// Login's Remember me: whether the next sign-in is kept on this device
+  /// (in SessionStore), so the app opens straight to the owner's stations
+  /// next time, until the server's session ends (7 days) or Log Out.
+  bool keepSignedIn = false;
+
+  Future<bool>? _startUp;
+
+  /// What the app does once when it starts (MyApp calls it): uses the
+  /// server address saved on this device, then signs back in with a kept
+  /// session if there is one. True when that worked.
+  Future<bool> startUp() => _startUp ??= _startUpOnce();
+
+  /// [startUp]'s answer for the splash screen; false if it never ran.
+  Future<bool> get startUpResult => _startUp ?? Future.value(false);
+
+  Future<bool> _startUpOnce() async {
+    await loadServerAddress();
+    return resumeSavedSession();
+  }
+
+  /// Signs back in with the session Remember me kept on this device, if
+  /// it is for this server and the server still knows it; loads the
+  /// account as a sign-in does. False (and nothing signed in) otherwise:
+  /// one the server has ended is forgotten, while one that couldn't be
+  /// checked (the server unreachable) is kept for the next start.
+  Future<bool> resumeSavedSession() async {
+    final api = _api;
+    if (api == null || isSignedIn) return false;
+    final saved = await _sessionStore.load();
+    if (saved == null) return false;
+    if (saved.server != api.baseUrl) {
+      await _sessionStore.clear();
+      return false;
+    }
+    api.resumeSession(saved.token);
+    try {
+      final me = await api.me();
+      keepSignedIn = true;
+      await _startServerSession(api, me.owner, stationSignIn: me.stationId != null);
+      return isSignedIn;
+    } on ApiException catch (error) {
+      api.forgetSession();
+      if (error.status == 401) await _sessionStore.clear();
+      return false;
+    }
+  }
+
+  /// After a sign-in: keeps the session on this device when Remember me is
+  /// ticked, and forgets any kept one when it isn't. Run in the background:
+  /// signing in never waits on the device's storage.
+  Future<void> _keepOrForget(ApiClient api) async {
+    final token = api.sessionToken;
+    if (keepSignedIn && token != null && isSignedIn) {
+      await _sessionStore.save(token: token, server: api.baseUrl);
+    } else {
+      await _sessionStore.clear();
+    }
+  }
+
+  /// The address typed on the login screen, or null for the default.
+  String? _serverAddress;
+
+  /// Set once an address is chosen this run, so a slow [loadServerAddress]
+  /// can't put the old one back afterwards.
+  bool _serverAddressChosen = false;
 
   /// Whether this session talks to the server (see the class comment).
   bool get usesServer => _api != null;
+
+  // ---- Which server ----
+
+  /// The server this app talks to (null on demo data): the address typed on
+  /// the login screen, such as the https:// address of the PARCO server's
+  /// secure tunnel for an owner abroad, or the default (see ApiClient).
+  String? get serverAddress => _api?.baseUrl;
+
+  /// Whether [serverAddress] is one typed on the login screen rather than
+  /// the default.
+  bool get hasSavedServerAddress => _serverAddress != null;
+
+  /// The server can be changed only with the server, and before signing in:
+  /// a session belongs to the server that started it.
+  bool get canChangeServer => usesServer && !isSignedIn;
+
+  /// Uses the address saved on this device the last time, if any. MyApp
+  /// calls it once at start-up.
+  Future<void> loadServerAddress() async {
+    final api = _api;
+    if (api == null) return;
+    final saved = await _addressStore.load();
+    final address = saved == null ? null : normaliseServerAddress(saved);
+    if (address == null || _serverAddressChosen || isSignedIn) return;
+    _serverAddress = address;
+    api.useServerAddress(address);
+    notifyListeners();
+  }
+
+  /// Talks to the server at [text] from now on, and remembers it on this
+  /// device; null goes back to the default. Returns false, changing
+  /// nothing, for text that isn't a server address (Validators.serverAddress
+  /// says why), or while signed in or on demo data (see [canChangeServer]).
+  Future<bool> setServerAddress(String? text) async {
+    final api = _api;
+    if (api == null || isSignedIn) return false;
+    final address = text == null ? null : normaliseServerAddress(text);
+    if (text != null && address == null) return false;
+    _serverAddressChosen = true;
+    _serverAddress = address;
+    api.useServerAddress(address);
+    notifyListeners();
+    await _addressStore.save(address);
+    return true;
+  }
 
   /// How often the current station is reloaded from the server, so live
   /// nozzle readings and today's sales keep up while the app is open.
@@ -59,11 +178,12 @@ class AppSession extends ChangeNotifier {
   Owner? _owner;
   List<Station> _stations = const [];
   String? _currentStationId;
-  List<StaffMember> _staff = const [];
+  bool _stationSignIn = false;
 
   // Demo mode: what was changed this app run.
   Map<String, double> _thresholdOverrides = const {};
   Map<String, List<PurchaseOrder>> _placedOrders = const {};
+  Map<String, List<VehicleLogEntry>> _addedLogs = const {};
 
   // Server mode: what the server last sent for each station.
   final Map<String, _StationData> _server = {};
@@ -81,7 +201,12 @@ class AppSession extends ChangeNotifier {
   List<Station> get stations => _stations;
   String? get currentStationId => _currentStationId;
   Station? get currentStation => _currentStationId == null ? null : stationById(_currentStationId!);
-  List<StaffMember> get staff => _staff;
+
+  /// Whether this session signed in with a station's own ID and password
+  /// ([signInStation]) rather than the owner's email. It then has that one
+  /// station only, and the owner-only parts of the app (adding or editing
+  /// stations) are hidden; the server refuses them too.
+  bool get isStationSignIn => _stationSignIn;
 
   /// One of the owner's stations, or null if they have no station [id].
   Station? stationById(String id) {
@@ -104,10 +229,12 @@ class AppSession extends ChangeNotifier {
   // ---- Signing in and out ----
 
   /// Signs in. With the server, [email] and [password] are checked against
-  /// the users table, then the owner's stations, staff and the first
+  /// the users table, then the owner's stations and the first
   /// station's data are loaded; a wrong password, a locked account or an
-  /// unreachable server throws [ApiException]. On demo data, any login is
-  /// the demo account (see [signInDemo]).
+  /// unreachable server throws [ApiException]. An owner with two-step login
+  /// on isn't signed in yet when this returns: [awaitingTwoStepCode] is then
+  /// true, and [signInWithCode] finishes it. On demo data, any login is the
+  /// demo account (see [signInDemo]).
   Future<void> signIn({required String email, required String password}) async {
     final api = _api;
     if (api == null) {
@@ -115,11 +242,94 @@ class AppSession extends ChangeNotifier {
       return;
     }
     final owner = await api.login(email: email.trim(), password: password);
+    if (owner == null) {
+      notifyListeners();
+      return;
+    }
     await _startServerSession(api, owner);
+    unawaited(_keepOrForget(api));
   }
 
-  /// Signs in as the demo owner with the demo stations (station-1 current)
-  /// and demo staff, without any server.
+  /// Whether the password was right and the server now waits for the
+  /// 6-digit code from the owner's authenticator app (two-step login).
+  bool get awaitingTwoStepCode => _api?.awaitingTwoStepCode ?? false;
+
+  /// The second step of signing in, after [signIn]: the 6-digit [code] from
+  /// the owner's authenticator app (spaces and Urdu digits are fine). A
+  /// wrong code throws [ApiException] and another can be tried; too many
+  /// wrong ones lock the account for a while, as wrong passwords do.
+  Future<void> signInWithCode(String code) async {
+    final api = _api;
+    if (api == null) return;
+    final owner = await api.loginWithCode(cleanTwoStepCode(code));
+    await _startServerSession(api, owner);
+    unawaited(_keepOrForget(api));
+  }
+
+  /// Forgets a sign-in that was waiting for its code (the owner went back).
+  void cancelTwoStep() {
+    if (!awaitingTwoStepCode) return;
+    _api?.cancelTwoStep();
+    notifyListeners();
+  }
+
+  // ---- Two-step login settings (owners, with the server) ----
+
+  /// Whether the signed-in owner has two-step login on.
+  Future<bool> twoStepEnabled() async => _serverApi.twoStepEnabled();
+
+  /// Starts turning two-step login on: a new secret for the owner's
+  /// authenticator app, which [enableTwoStep] then switches on.
+  Future<TwoStepSetup> startTwoStepSetup() async => _serverApi.startTwoStepSetup();
+
+  /// Turns two-step login on, once [code] shows the authenticator app has
+  /// the secret from [startTwoStepSetup].
+  Future<void> enableTwoStep(String code) async => _serverApi.enableTwoStep(cleanTwoStepCode(code));
+
+  /// Turns two-step login off; it takes the password and a current code.
+  Future<void> disableTwoStep({required String password, required String code}) async =>
+      _serverApi.disableTwoStep(password: password, code: cleanTwoStepCode(code));
+
+  ApiClient get _serverApi =>
+      _api ?? (throw const ApiException('Two-step login needs the server. Demo data has no sign-in to protect.'));
+
+  /// Signs in with a station's own ID and password, the ones its owner set
+  /// for it (its pump device signs in with them too). The session then
+  /// holds that station only (see [isStationSignIn]). With the server, a
+  /// wrong ID or password, a locked station or an unreachable server throws
+  /// [ApiException]. On demo data any password works (see
+  /// [signInStationDemo]).
+  Future<void> signInStation({required String stationId, required String password}) async {
+    final api = _api;
+    if (api == null) {
+      signInStationDemo(stationId: stationId);
+      return;
+    }
+    final owner = await api.stationLogin(stationId: normaliseDigits(stationId.trim()), password: password);
+    await _startServerSession(api, owner, stationSignIn: true);
+    unawaited(_keepOrForget(api));
+  }
+
+  /// A station sign-in on the demo data, without any server: the demo
+  /// station whose id is [stationId], or "station-[stationId]" (so "2" is
+  /// station-2); any other id is the first demo station, as any login is
+  /// the demo account here.
+  void signInStationDemo({required String stationId}) {
+    final typed = normaliseDigits(stationId.trim());
+    final station = demoStations.firstWhere(
+      (s) => s.id == typed || s.id == 'station-$typed',
+      orElse: () => demoStations.first,
+    );
+    _clear();
+    _owner = Owner(name: demoOwner.name, email: '');
+    _stations = List.unmodifiable([station]);
+    _currentStationId = station.id;
+    _stationSignIn = true;
+    notifyListeners();
+  }
+
+  /// Signs in as the demo owner with the demo stations (station-1 current),
+  /// without any server.
   ///
   /// [email] is whatever was typed in Login's "Email / Username" field. It
   /// becomes the owner's email only when it IS a valid email address
@@ -133,14 +343,13 @@ class AppSession extends ChangeNotifier {
     _owner = Owner(name: demoOwner.name, email: isValidEmail(typed) ? typed : demoOwner.email);
     _stations = demoStations;
     _currentStationId = demoStations.first.id;
-    _staff = List.unmodifiable(demoStaffMembers);
     notifyListeners();
   }
 
   /// Creates a new account from the signup form and signs in to it. The
   /// first station is named [stationName] and is current; the rest of
   /// [stationCount] (clamped to 1..Station.maxSignupStations) are pending
-  /// "Station N"s. Staff starts empty.
+  /// "Station N"s.
   ///
   /// With the server, [usernameOrEmail] must be an email address (the
   /// account signs in with it) and the server creates the owner and the
@@ -173,24 +382,23 @@ class AppSession extends ChangeNotifier {
       stationCount: stationCount.clamp(1, Station.maxSignupStations),
     );
     await _startServerSession(api, owner);
+    unawaited(_keepOrForget(api));
   }
 
-  /// Loads a freshly signed-in owner's stations and staff, then the first
-  /// station's data. If anything fails the session is signed out again and
-  /// the error is passed on, so no half-loaded account is left behind.
-  Future<void> _startServerSession(ApiClient api, Owner owner) async {
+  /// Loads a freshly signed-in owner's stations, then the first station's
+  /// data. A [stationSignIn] gets its one station from the server. If
+  /// anything fails the session
+  /// is signed out again and the error is passed on, so no half-loaded
+  /// account is left behind.
+  Future<void> _startServerSession(ApiClient api, Owner owner, {bool stationSignIn = false}) async {
     _clear();
     final generation = _generation;
     try {
-      // eagerError: the first failure is passed on as it is (an ApiException
-      // with its message), not wrapped.
-      final results = await Future.wait<Object>([api.stations(), api.staff()], eagerError: true);
-      final stations = results[0] as List<ApiStation>;
-      final staff = results[1] as List<StaffMember>;
+      final stations = await api.stations();
       if (generation != _generation) return;
       _owner = owner;
+      _stationSignIn = stationSignIn;
       _stations = List.unmodifiable([for (final s in stations) s.station]);
-      _staff = List.unmodifiable(staff);
       for (final s in stations) {
         _server[s.station.id] = _StationData(tanks: s.tanks, pending: s.pendingLitres, nozzles: s.station.nozzles);
       }
@@ -217,8 +425,13 @@ class AppSession extends ChangeNotifier {
   void signOut() {
     final api = _api;
     _clear();
+    api?.cancelTwoStep();
     notifyListeners();
-    if (api != null) unawaited(api.logout());
+    if (api != null) {
+      // A kept sign-in (Remember me) is forgotten too: Log Out means out.
+      unawaited(_sessionStore.clear());
+      unawaited(api.logout());
+    }
   }
 
   void _clear() {
@@ -228,9 +441,10 @@ class AppSession extends ChangeNotifier {
     _owner = null;
     _stations = const [];
     _currentStationId = null;
-    _staff = const [];
+    _stationSignIn = false;
     _thresholdOverrides = const {};
     _placedOrders = const {};
+    _addedLogs = const {};
     _server.clear();
     _loading.clear();
     _loadErrors.clear();
@@ -393,20 +607,35 @@ class AppSession extends ChangeNotifier {
     if (usesServer) unawaited(_loadStation(stationId, quiet: hasDataFor(stationId)));
   }
 
-  // ---- Staff ----
+  // ---- Vehicle log ----
 
-  /// Adds a staff member and returns them (null if the owner signed out
-  /// meanwhile).
-  Future<StaffMember?> addStaff({required String name, required String role, required String phone}) async {
+  /// Saves one entry from the Logs tab's form for [stationId] and returns
+  /// it (null, saving nothing, for a station the owner doesn't have, or if
+  /// they signed out meanwhile). With the server, the server checks the
+  /// nozzle and works out the amount, and a refusal throws [ApiException];
+  /// the new entry then tops the station's Recent Entries. On demo data it
+  /// is kept for this app run.
+  Future<VehicleLogEntry?> addVehicleLog({required String stationId, required NewVehicleLog log}) async {
+    if (stationById(stationId) == null) return null;
     final api = _api;
+    if (api == null) {
+      final entry = VehicleLogEntry(vehicle: log.vehicle, fuelType: log.fuelType, litres: log.litres, status: log.status);
+      _addedLogs = Map.unmodifiable({
+        ..._addedLogs,
+        stationId: List<VehicleLogEntry>.unmodifiable([entry, ...?_addedLogs[stationId]]),
+      });
+      notifyListeners();
+      return entry;
+    }
     final generation = _generation;
-    final member = api == null
-        ? StaffMember(id: newId('staff'), name: name.trim(), role: role, phone: phone.trim())
-        : await api.addStaff(name: name.trim(), role: role, phone: phone.trim());
+    final entry = await api.addVehicleLog(stationId, log);
     if (generation != _generation) return null;
-    _staff = List.unmodifiable([..._staff, member]);
-    notifyListeners();
-    return member;
+    final data = _server[stationId];
+    if (data != null) {
+      _server[stationId] = data.copyWith(logs: List.unmodifiable([entry, ...data.logs]));
+      notifyListeners();
+    }
+    return entry;
   }
 
   // ---- Tanks and orders ----
@@ -564,11 +793,12 @@ class AppSession extends ChangeNotifier {
     return readings.isNotEmpty ? readings : station.nozzles;
   }
 
-  /// Today's vehicle log entries for the station.
+  /// Today's vehicle log entries for the station, newest first. On demo
+  /// data: those saved this session, then the station's demo entries.
   List<VehicleLogEntry> logsFor(String stationId) {
     if (stationById(stationId) == null) return const [];
     if (usesServer) return _server[stationId]?.logs ?? const [];
-    return demo.logsFor(stationId);
+    return [...?_addedLogs[stationId], ...demo.logsFor(stationId)];
   }
 }
 
@@ -594,20 +824,25 @@ class _StationData {
     this.complete = false,
   });
 
-  _StationData copyWith({List<TankStock>? tanks, Map<String, double>? pending, List<PurchaseOrder>? orders}) =>
+  _StationData copyWith({
+    List<TankStock>? tanks,
+    Map<String, double>? pending,
+    List<PurchaseOrder>? orders,
+    List<VehicleLogEntry>? logs,
+  }) =>
       _StationData(
         tanks: tanks ?? this.tanks,
         pending: pending ?? this.pending,
         nozzles: nozzles,
         orders: orders ?? this.orders,
-        logs: logs,
+        logs: logs ?? this.logs,
         sales: sales,
         complete: complete,
       );
 }
 
 /// Puts an [AppSession] above the whole app. MyApp places it ABOVE
-/// MaterialApp, so routes pushed through the Navigator (Profile, Staff,
+/// MaterialApp, so routes pushed through the Navigator (Profile,
 /// Threshold, Select Station...) can reach it too: they are not
 /// descendants of MainTabsFlow.
 class AppSessionScope extends InheritedNotifier<AppSession> {

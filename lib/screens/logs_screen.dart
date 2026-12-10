@@ -28,13 +28,20 @@ import '../widgets/empty_state.dart';
 /// in for the dropdown and the form can't be saved.
 ///
 /// Save Log checks the form (vehicle, fuel, nozzle, and litres above 0 and
-/// up to [VehicleLogEntry.maxLitres] are required) but can't store anything
-/// yet, so a valid form only says so.
+/// up to [VehicleLogEntry.maxLitres] are required; the status defaults to
+/// Completed) and hands the entry to [onSaveLog]. When that reports it was
+/// saved, the form empties and says so; the entry then tops Recent Entries
+/// (from [entries]). Without [onSaveLog] a valid form only says saving
+/// isn't available.
 class LogsScreen extends StatefulWidget {
   final String stationName;
   final List<VehicleLogEntry> entries;
   final List<Nozzle> nozzles;
   final ValueChanged<int> onNavTap;
+
+  /// Stores the entry; true once it was saved. A refusal is the caller's to
+  /// show (the form keeps what was typed).
+  final Future<bool> Function(NewVehicleLog log)? onSaveLog;
 
   @override
   State<LogsScreen> createState() => _LogsScreenState();
@@ -45,6 +52,7 @@ class LogsScreen extends StatefulWidget {
     required this.entries,
     required this.nozzles,
     required this.onNavTap,
+    this.onSaveLog,
   });
 }
 
@@ -116,17 +124,31 @@ class _LogsScreenState extends State<LogsScreen> {
     });
   }
 
-  void _saveLog() {
+  Future<void> _saveLog() async {
     if (!_formKey.currentState!.validate()) {
       setState(() => _autovalidate = AutovalidateMode.onUserInteraction);
       return;
     }
-    // TODO: Save Log isn't built yet - hand a new VehicleLogEntry built
-    // from the current form values to the flow (an onSaveLog callback), to
-    // keep in the session's logs and later the backend.
-    ScaffoldMessenger.of(context)
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String message) => messenger
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text("Saving logs isn't available yet.")));
+      ..showSnackBar(SnackBar(content: Text(message)));
+    final save = widget.onSaveLog;
+    if (save == null) {
+      say("Saving logs isn't available yet.");
+      return;
+    }
+    final log = NewVehicleLog(
+      vehicle: _vehicle!,
+      fuelType: _fuelType!,
+      nozzleId: _nozzleId!,
+      litres: _litres!,
+      status: _transactionStatus == 'Pending' ? LogStatus.pending : LogStatus.completed,
+    );
+    final nozzle = widget.nozzles.where((n) => n.id == log.nozzleId).firstOrNull;
+    if (!await save(log) || !mounted) return;
+    _clear();
+    say(nozzle == null ? 'Log saved: ${log.fuelType}' : 'Log saved: ${log.fuelType} at ${nozzle.name}');
   }
 
   /// Fuel Type changed. A nozzle pumps one grade, so one picked for the
