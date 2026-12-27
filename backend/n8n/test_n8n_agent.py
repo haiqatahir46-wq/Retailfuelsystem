@@ -1,6 +1,11 @@
 """End-to-end test of the AI sales agent in n8n, with no money spent.
 
-    .venv\\Scripts\\python.exe n8n\\test_n8n_agent.py
+    .venv\\Scripts\\python.exe n8n\\test_n8n_agent.py <station id>
+
+It asks for that station's own password (the one its pump device uses, set
+with python -m app.station_password <station id>), or reads it from the
+STATION_PASSWORD environment variable; never from the command line, where
+other programs could read it.
 
 It runs the real n8n workflow (sales_agent.workflow.json, in n8n 2.49.7)
 against the real backend, PostgreSQL and Redis. Only Claude is replaced, by
@@ -8,20 +13,26 @@ a stand-in on this PC that answers n8n the way the Messages API does, with
 a scripted decision, and keeps every request n8n sends it. n8n gets its own
 data folder (n8n/data-test), so your real n8n setup is never touched.
 
-Four fills of station 34 (demo data) are sent as its device would send them:
-1. the stand-in calls save_sale   -> a sale, its payment, ledger row and tank drop
+Four fills of the station are sent as its device would send them:
+1. the stand-in calls save_sale   -> the sale waits in Redis (sales-waiting:<id>)
+                                     with the station's others; then
+                                     app.save_waiting_sales saves it, as the
+                                     station's 10th sale would: a sale, its
+                                     payment, ledger row and tank drop
 2. the stand-in calls flag_fill   -> a flagged fill, no sale
 3. the stand-in calls no tool     -> flagged "ended without deciding" by Finish fill
 4. the stand-in answers HTTP 500  -> the run fails and the fill stays queued
 
 Needs: the backend running with AGENT_API_KEY set (n8n/setup.py adds it),
-and station 34's password Station-Test-2026 (Postman Test 35). It refuses to
-run while other fills are waiting, so it never decides a real one. Writes
-n8n/E2E_RESULTS.md.
+and a station with its own password. Use a demo station (owner@parco.example's;
+its sales are made up): the test adds one sale to it. It refuses to run
+while other fills are waiting, or the station has sales waiting in Redis,
+so it never decides or saves a real one. Writes n8n/E2E_RESULTS.md.
 """
 from __future__ import annotations
 
 import asyncio
+import getpass
 import json
 import os
 import shutil
@@ -44,7 +55,7 @@ from app.config import load_settings  # noqa: E402
 from app.db import connect  # noqa: E402
 
 BACKEND = "http://127.0.0.1:8080"
-STATION, STATION_PASSWORD = "34", "Station-Test-2026"
+STATION, STATION_PASSWORD = "", ""     # set by main() from the command line and the password prompt
 N8N_VERSION = "2.49.7"
 WORKFLOW_ID = "parcoSalesAgent01"
 TEST_DATA = PROJECT_DIR / "n8n" / "data-test"
@@ -184,6 +195,12 @@ async def waiting_fills(redis, con) -> list[str]:
 
 
 async def main() -> int:
+    global STATION, STATION_PASSWORD
+    if len(sys.argv) != 2 or not sys.argv[1].isdecimal():
+        print(__doc__)
+        return 64
+    STATION = sys.argv[1]
+    STATION_PASSWORD = os.environ.get("STATION_PASSWORD") or getpass.getpass(f"Station {STATION}'s password: ")
     settings = load_settings()
     if not settings.agent_api_key:
         print("AGENT_API_KEY isn't in .env: run .venv\\Scripts\\python.exe n8n\\setup.py first, then restart the server.")
@@ -208,11 +225,21 @@ async def main() -> int:
             print("Other fills are waiting to be decided; run this when the queue is empty, so no real fill is "
                   "decided by the stand-in.")
             return 1
+        if await redis.hlen(keys.waiting_sales_key(STATION)):
+            print(f"Station {STATION} has sales waiting in Redis for its 10th; run this after they are saved "
+                  f"(python -m app.save_waiting_sales {STATION}), so the test saves only its own.")
+            return 1
         print(f"Setting up n8n {N8N_VERSION} in {TEST_DATA} with the stand-in Claude at {claude_url} ...")
         subprocess.run([sys.executable, str(PROJECT_DIR / "n8n" / "setup.py"), "--data-dir", str(TEST_DATA),
                         "--claude-url", claude_url, "--claude-key", "stand-in-key"], check=True)
 
-        device_token = http.post("/device/login", json={"stationId": STATION, "password": STATION_PASSWORD}).json()["token"]
+        signed_in = http.post("/device/login", json={"stationId": STATION, "password": STATION_PASSWORD})
+        if signed_in.status_code != 200:
+            print(f"Station {STATION}'s device couldn't sign in (HTTP {signed_in.status_code}: "
+                  f"{signed_in.text[:200]}). Check the id, or set its password with "
+                  f"python -m app.station_password {STATION}.")
+            return 1
+        device_token = signed_in.json()["token"]
         device = {"Authorization": f"Bearer {device_token}"}
         nozzle = http.get("/device/nozzles", headers=device).json()[0]
         nozzle_id = int(nozzle["id"])
@@ -234,6 +261,20 @@ async def main() -> int:
             "SELECT t.current_volume FROM nozzles n JOIN tanks t ON t.tank_id = n.tank_id WHERE n.nozzle_id = $1", nozzle_id)
         first = await fill(25.4)
         code, log, calls = await run("save")
+        checks.add("n8n run", code == 0, f"exit code {code}, {calls} requests to the stand-in Claude")
+        waiting = await redis.hget(keys.waiting_sales_key(STATION), first)
+        kept = json.loads(waiting) if waiting else {}
+        tank_waiting = await con.fetchval(
+            "SELECT t.current_volume FROM nozzles n JOIN tanks t ON t.tank_id = n.tank_id WHERE n.nozzle_id = $1", nozzle_id)
+        in_db = await con.fetchval("SELECT EXISTS (SELECT 1 FROM pump_fills WHERE stream_id = $1)", first)
+        checks.add("the sale waits in Redis", kept.get("model") == MODEL_LABEL and kept.get("litres") == "25.40"
+                   and not in_db and tank_waiting == tank_before,
+                   f"sales-waiting:{STATION} has it ({kept.get('litres')} L, Rs {kept.get('total')}); in PostgreSQL "
+                   f"yet: {in_db}; tank {tank_before} -> {tank_waiting}")
+        saved_now = subprocess.run([sys.executable, "-m", "app.save_waiting_sales", STATION], cwd=PROJECT_DIR,
+                                   capture_output=True, text=True, timeout=120)
+        checks.add("app.save_waiting_sales saves it", saved_now.returncode == 0,
+                   " ".join(saved_now.stdout.split())[-200:] or saved_now.stderr[-200:])
         row = await con.fetchrow("SELECT * FROM pump_fills WHERE stream_id = $1", first)
         sale = await con.fetchrow("SELECT * FROM sales WHERE sale_id = $1", row["sale_id"]) if row and row["sale_id"] else None
         paid = await con.fetchval("SELECT sum(amount) FROM payments WHERE sale_id = $1", sale["sale_id"]) if sale else None
@@ -243,7 +284,6 @@ async def main() -> int:
         tank_after = await con.fetchval(
             "SELECT t.current_volume FROM nozzles n JOIN tanks t ON t.tank_id = n.tank_id WHERE n.nozzle_id = $1", nozzle_id)
         pending = await redis.xpending_range(keys.FILLS_STREAM, keys.FILLS_GROUP, first, first, 1)
-        checks.add("n8n run", code == 0, f"exit code {code}, {calls} requests to the stand-in Claude")
         checks.add("decision saved", bool(row) and row["decision"] == "saved" and row["model"] == MODEL_LABEL,
                    f"pump_fills: {dict(row) if row else None}")
         checks.add("the sale", bool(sale) and sale["liters"] == Decimal("25.40")
@@ -310,11 +350,14 @@ async def main() -> int:
                        f"input schema properties: {list(schema.get('properties', {}))}")
         http.post("/device/logout", headers=device)
     finally:
-        # A test fill a failed run left undecided is taken off the queue, so it never waits for a real agent.
+        # A test fill a failed run left undecided is taken off the queue, so it never waits for a real agent,
+        # and one left waiting in Redis is taken out, so it never becomes a sale with the station's 10th.
         for fill_id in created:
             if not await con.fetchval("SELECT EXISTS (SELECT 1 FROM pump_fills WHERE stream_id = $1)", fill_id):
                 await redis.xack(keys.FILLS_STREAM, keys.FILLS_GROUP, fill_id)
                 await redis.xdel(keys.FILLS_STREAM, fill_id)
+                await redis.hdel(keys.waiting_sales_key(STATION), fill_id)
+                await redis.hdel(keys.WAITING_SALES_INDEX, fill_id)
         server.shutdown()
         await redis.aclose()
         await con.close()

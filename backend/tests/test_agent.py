@@ -2,12 +2,16 @@
 
 PostgreSQL and Redis are small in-memory fakes, and Claude is a fake HTTP
 server answering through the SDK's real tool runner, so these run anywhere,
-spend nothing and never touch real data. The SQL that saves a sale is
-checked against the real database by the audit (A1-A6 cover every sale).
+spend nothing and never touch real data. The agent decides through
+app.waiting_sales.WaitingSales, as it does when it runs: an accepted sale
+waits in Redis until its station has 10 (tests/test_waiting_sales.py covers
+that in detail). The SQL that saves a sale is checked against the real
+database by the audit (A1-A6 cover every sale).
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -20,9 +24,10 @@ from agent.claude import SYSTEM_PROMPT, ClaudeDecider, translate
 from agent.rules import decide_by_rules
 from agent.tools import AgentStopped, Fill, FillTools, TemporaryProblem, ToolRefused
 from agent.worker import Agent
-from app.store import NotEnoughFuel
+from app.waiting_sales import WaitingSales
 
 ENDED = "2026-11-22T08:15:00.000000Z"
+WAITING = "sales-waiting:34"  # station 34's sales waiting in Redis
 
 
 class FakeStore:
@@ -32,12 +37,25 @@ class FakeStore:
     def __init__(self):
         self.tank = Decimal("1000.00")
         self.status = "idle"
-        self.decided: dict[str, dict] = {}
+        self.decided: dict[str, dict] = {}  # pump_fills
         self.sales: list[dict] = []
-        self.fail_saves = 0
+        self.fail_locks = 0  # the database fails while a sale is being accepted
+
+    @contextlib.asynccontextmanager
+    async def station_lock(self, station_id):
+        if self.fail_locks:
+            self.fail_locks -= 1
+            raise ConnectionError("database went away")
+        yield self
+
+    async def station_suspended(self, station_id):
+        return False
 
     async def fill_decided(self, stream_id):
         return stream_id in self.decided
+
+    async def decided_fills(self, stream_ids):
+        return {i for i in stream_ids if i in self.decided}
 
     async def fill_context(self, nozzle_id, ended_at):
         if nozzle_id != 179:
@@ -51,21 +69,23 @@ class FakeStore:
         return [{"litres": Decimal("20.00"), "at": datetime(2026, 11, 22, 12, 0)},
                 {"litres": Decimal("32.00"), "at": datetime(2026, 11, 22, 11, 0)}]
 
-    async def save_fill_as_sale(self, *, stream_id, nozzle_id, litres, ended_at, reason, model):
-        if self.fail_saves:
-            self.fail_saves -= 1
-            raise ConnectionError("database went away")
-        if stream_id in self.decided:
-            return None
-        if litres > self.tank:
-            raise NotEnoughFuel(self.tank)
-        self.tank -= litres
-        total = (litres * Decimal("50.00")).quantize(Decimal("0.01"))
-        sale = {"saleId": 900 + len(self.sales), "stationId": 34, "product": "Petrol", "litres": litres,
-                "unitPrice": Decimal("50.00"), "total": total}
-        self.sales.append(sale)
-        self.decided[stream_id] = {"decision": "saved", "reason": reason, "model": model, "sale": sale}
-        return sale
+    async def save_waiting_sales(self, sales):
+        results = []
+        for s in sales:
+            result = {"fillId": s.stream_id, "decision": "already", "saleId": None, "litres": s.litres, "total": None}
+            results.append(result)
+            if s.stream_id in self.decided:
+                continue
+            if s.litres > self.tank:
+                self.decided[s.stream_id] = {"decision": "flagged", "reason": "the tank no longer held it"}
+                result["decision"] = "flagged"
+                continue
+            self.tank -= s.litres
+            sale = {"saleId": 900 + len(self.sales), "litres": s.litres, "unitPrice": s.unit_price, "total": s.total}
+            self.sales.append(sale)
+            self.decided[s.stream_id] = {"decision": "saved", "reason": s.reason, "model": s.model, "sale": sale}
+            result.update(decision="saved", saleId=sale["saleId"], total=s.total)
+        return results
 
     async def flag_fill(self, *, stream_id, nozzle_id, litres, ended_at, reason, model):
         if stream_id in self.decided:
@@ -76,7 +96,7 @@ class FakeStore:
 
 class FakeQueue:
     """The Redis commands the agent uses: one stream with one consumer
-    group, its pending list, and plain keys."""
+    group, its pending list, plain keys and hashes (the sales waiting)."""
 
     def __init__(self):
         self.entries: list[tuple[str, dict]] = []
@@ -84,6 +104,7 @@ class FakeQueue:
         self.pending: list[str] = []
         self.groups: set[str] = set()
         self.data: dict[str, str] = {}
+        self.hashes: dict[str, dict[str, str]] = {}
         self.ttl: dict[str, int] = {}
         self.deleted: list[str] = []
 
@@ -123,9 +144,31 @@ class FakeQueue:
         self.deleted += keys
         for k in keys:
             self.data.pop(k, None)
+            self.hashes.pop(k, None)
+
+    async def hset(self, key, mapping):
+        self.hashes.setdefault(key, {}).update(mapping)
+        return len(mapping)
 
     async def hgetall(self, key):
-        return {"status": "idle", "litres": "25.4", "flowRate": "0"} if key == "nozzle-live:179" else {}
+        if key == "nozzle-live:179":
+            return {"status": "idle", "litres": "25.4", "flowRate": "0"}
+        return dict(self.hashes.get(key, {}))
+
+    async def hdel(self, key, *fields):
+        found = self.hashes.get(key, {})
+        removed = sum(found.pop(f, None) is not None for f in fields)
+        if key in self.hashes and not found:
+            del self.hashes[key]
+        return removed
+
+    async def hexists(self, key, field):
+        return field in self.hashes.get(key, {})
+
+    async def scan_iter(self, match):
+        for key in list(self.hashes):
+            if key.startswith(match.rstrip("*")):
+                yield key
 
 
 def fill_fields(nozzle="179", litres="25.40"):
@@ -134,10 +177,23 @@ def fill_fields(nozzle="179", litres="25.40"):
 
 def make_agent(decider, store=None, queue=None):
     lines: list[str] = []
-    agent = Agent(store=store or FakeStore(), redis=queue or FakeQueue(), decider=decider, model="test-model",
+    store, queue = store or FakeStore(), queue or FakeQueue()
+    agent = Agent(store=WaitingSales(store, queue), redis=queue, decider=decider, model="test-model",
                   consumer="agent-test", out=lines.append)
     agent.lines = lines
+    agent.db = store  # PostgreSQL, behind the waiting sales
     return agent
+
+
+def tools_for(fill, store, queue=None, live=None):
+    """One fill's tools, deciding through the waiting sales as the agent does."""
+    return FillTools(fill, WaitingSales(store, queue or FakeQueue()), "m",
+                     run(store.fill_context(fill.nozzle_id, fill.ended_at)), live)
+
+
+def waiting(queue) -> dict[str, dict]:
+    """Station 34's sales waiting in Redis, by fill."""
+    return {i: json.loads(text) for i, text in queue.hashes.get(WAITING, {}).items()}
 
 
 def run(coro):
@@ -182,7 +238,7 @@ def test_a_fill_from_the_queue():
 def test_the_lookup_gives_the_product_from_the_records():
     store = FakeStore()
     fill = Fill.from_entry("1-0", fill_fields())
-    tools = FillTools(fill, store, "m", run(store.fill_context(179, fill.ended_at)), {"status": "idle"})
+    tools = tools_for(fill, store, live={"status": "idle"})
     nozzle = json.loads(run(tools.look_up_nozzle()))
     assert nozzle["product"] == "Petrol" and nozzle["pricePerLitre"] == 50.0
     assert nozzle["fill"] == {"litres": 25.4, "endedAt": "2026-11-22 13:15"}
@@ -191,23 +247,34 @@ def test_the_lookup_gives_the_product_from_the_records():
 
 
 def test_a_fill_is_decided_once_and_needs_a_reason():
-    store = FakeStore()
+    store, queue = FakeStore(), FakeQueue()
     fill = Fill.from_entry("1-0", fill_fields())
-    tools = FillTools(fill, store, "m", run(store.fill_context(179, fill.ended_at)))
+    tools = tools_for(fill, store, queue)
     with pytest.raises(ToolRefused, match="reason"):
         run(tools.save_sale("   "))
-    run(tools.save_sale("Petrol: an ordinary fill."))
+    answer = json.loads(run(tools.save_sale("Petrol: an ordinary fill.")))
+    assert answer == {"accepted": True, "product": "Petrol", "litres": 25.4, "pricePerLitre": 50.0, "total": 1270.0,
+                      "salesWaiting": 1, "batchSize": 10, "salesSavedNow": 0}
     with pytest.raises(ToolRefused, match="already decided"):
         run(tools.flag_fill("changed my mind"))
     with pytest.raises(ToolRefused, match="already decided"):
         run(tools.save_sale("again"))
-    assert len(store.sales) == 1 and store.tank == Decimal("974.60")
+    # It waits in Redis; PostgreSQL gets it with the station's 10th sale.
+    assert list(waiting(queue)) == ["1-0"] and waiting(queue)["1-0"]["total"] == "1270.00"
+    assert store.sales == [] and store.tank == Decimal("1000.00")
+    # Another run on the same fill (the agent restarted, say) finds it decided.
+    again = tools_for(fill, store, queue)
+    assert run(again.save_sale("Petrol: ordinary.")) == "This fill was already decided. Stop now."
+    assert again.decision.kind == "already"
+    again = tools_for(fill, store, queue)
+    assert run(again.flag_fill("Petrol: odd.")) == "This fill was already decided. Stop now."
+    assert store.decided == {} and list(waiting(queue)) == ["1-0"]
 
 
 def test_a_reason_is_kept_to_500_characters():
     store = FakeStore()
     fill = Fill.from_entry("1-0", fill_fields())
-    tools = FillTools(fill, store, "m", run(store.fill_context(179, fill.ended_at)))
+    tools = tools_for(fill, store)
     run(tools.flag_fill("x" * 900))
     assert len(store.decided["1-0"]["reason"]) == 500
 
@@ -216,7 +283,7 @@ def test_a_fill_bigger_than_the_tank_is_refused():
     store = FakeStore()
     store.tank = Decimal("10.00")
     fill = Fill.from_entry("1-0", fill_fields())
-    tools = FillTools(fill, store, "m", run(store.fill_context(179, fill.ended_at)))
+    tools = tools_for(fill, store)
     with pytest.raises(ToolRefused, match="holds only 10.00 L"):
         run(tools.save_sale("Petrol: ordinary."))
     assert tools.decision is None and store.sales == []
@@ -224,28 +291,56 @@ def test_a_fill_bigger_than_the_tank_is_refused():
     assert store.decided["1-0"]["decision"] == "flagged"
 
 
+def test_the_sales_waiting_hold_their_fuel_back():
+    store, queue = FakeStore(), FakeQueue()
+    store.tank = Decimal("40.00")
+    run(tools_for(Fill.from_entry("1-0", fill_fields()), store, queue).save_sale("Petrol: ordinary."))
+    tools = tools_for(Fill.from_entry("2-0", fill_fields()), store, queue)
+    with pytest.raises(ToolRefused) as refused:
+        run(tools.save_sale("Petrol: ordinary."))
+    assert str(refused.value) == ("Not saved: the tank has only 14.60 L left for it (25.40 L are held for sales "
+                                  "waiting to be saved), less than this 25.40 L fill. Flag the fill instead.")
+    assert tools.decision is None and list(waiting(queue)) == ["1-0"]
+
+
 # ---- The queue ---------------------------------------------------------------------------------
 
-def test_a_saved_fill_becomes_a_sale_and_leaves_the_queue():
+def test_an_accepted_fill_waits_in_redis_and_leaves_the_queue():
     queue, [entry] = queued(fill_fields())
     agent = make_agent(saves, queue=queue)
     run(agent.run(once=True))
-    sale = agent.store.decided[entry]
-    assert sale["decision"] == "saved" and sale["model"] == "test-model"
-    assert sale["sale"]["total"] == Decimal("1270.00")
+    sale = waiting(queue)[entry]
+    assert (sale["model"], sale["reason"]) == ("test-model", "Petrol: an ordinary car fill.")
+    assert (sale["litres"], sale["unitPrice"], sale["total"]) == ("25.40", "50.00", "1270.00")
+    assert agent.db.decided == {} and agent.db.sales == []  # not in PostgreSQL until the 10th
     assert queue.pending == []  # acknowledged
-    assert {"sales:v2:34:today", "sales:v2:34:weekly", "sales:v2:34:monthly", "sales:v2:34:yearly"} <= set(queue.deleted)
+    assert queue.deleted == []  # the reports haven't changed: no cache to clear yet
     assert queue.ttl["sales-agent:alive"] == 60
     assert agent.lines[-2:] == ["Fill 25.40 L | Amir Filling, Pattoki | pump 1, nozzle 1",
-                                "  Petrol | Petrol: an ordinary car fill. -> saved as sale 900, Rs 1,270.00"]
+                                "  Petrol | Petrol: an ordinary car fill. -> accepted as a sale, Rs 1,270.00; "
+                                "waiting in Redis (1 of 10)"]
+
+
+def test_the_tenth_sale_saves_the_stations_ten_to_postgresql():
+    queue, entries = queued(*[fill_fields() for _ in range(10)])
+    agent = make_agent(saves, queue=queue)
+    run(agent.run(once=True))
+    assert [s["saleId"] for s in agent.db.sales] == list(range(900, 910))
+    assert [agent.db.decided[e]["decision"] for e in entries] == ["saved"] * 10
+    assert agent.db.tank == Decimal("746.00")  # 1,000 L less 10 x 25.40 L
+    assert waiting(queue) == {} and queue.pending == []
+    assert {"sales:v2:34:today", "sales:v2:34:weekly", "sales:v2:34:monthly", "sales:v2:34:yearly"} <= set(queue.deleted)
+    reports = [line for line in agent.lines if line.startswith("  ")]
+    assert reports[0].endswith("waiting in Redis (1 of 10)") and reports[8].endswith("waiting in Redis (9 of 10)")
+    assert reports[9].endswith("Rs 1,270.00; the station's 10 waiting sales saved to the database (10 as sales)")
 
 
 def test_a_flagged_fill_saves_no_sale():
     queue, [entry] = queued(fill_fields(litres="2500"))
     agent = make_agent(flags, queue=queue)
     run(agent.run(once=True))
-    assert agent.store.decided[entry]["decision"] == "flagged" and agent.store.sales == []
-    assert queue.pending == [] and queue.deleted == []  # no sales cache to clear
+    assert agent.db.decided[entry]["decision"] == "flagged" and agent.db.sales == []
+    assert queue.pending == [] and queue.deleted == [] and waiting(queue) == {}  # in PostgreSQL at once
     assert agent.lines[-1].endswith("-> flagged for the owner")
 
 
@@ -253,15 +348,16 @@ def test_a_model_that_doesnt_decide_gets_the_fill_flagged():
     queue, [entry] = queued(fill_fields())
     agent = make_agent(says_nothing, queue=queue)
     run(agent.run(once=True))
-    assert agent.store.decided[entry]["decision"] == "flagged"
-    assert "ended without deciding" in agent.store.decided[entry]["reason"]
+    assert agent.db.decided[entry]["decision"] == "flagged"
+    assert "ended without deciding" in agent.db.decided[entry]["reason"]
     assert queue.pending == []
 
 
 def test_a_fill_already_decided_isnt_decided_again():
-    queue, [entry] = queued(fill_fields())
+    queue, [entry, waits] = queued(fill_fields(), fill_fields())
     store = FakeStore()
-    store.decided[entry] = {"decision": "saved"}
+    store.decided[entry] = {"decision": "saved"}  # in PostgreSQL
+    queue.hashes["sales-waiting-fills"] = {waits: "34"}  # waiting in Redis
     calls = []
 
     async def decider(fill, tools):
@@ -275,27 +371,26 @@ def test_entries_that_arent_fills_are_dropped():
     queue, ids = queued({}, fill_fields(litres="-5"), fill_fields(nozzle="404"))
     agent = make_agent(saves, queue=queue)
     run(agent.run(once=True))
-    assert agent.store.decided == {} and queue.pending == []
+    assert agent.db.decided == {} and queue.pending == [] and waiting(queue) == {}
     assert "nozzle 404 no longer exists" in agent.lines[-1]
 
 
 def test_a_failed_save_leaves_the_fill_queued_until_it_works():
     queue, [entry] = queued(fill_fields())
     store = FakeStore()
-    store.fail_saves = 1
+    store.fail_locks = 1
     agent = make_agent(saves, store=store, queue=queue)
     run(agent.run(once=True))  # the database fails mid-decision
-    assert store.decided == {} and queue.pending == [entry]
+    assert waiting(queue) == {} and store.decided == {} and queue.pending == [entry]
     assert "trying" not in agent.lines[-1] and "Stopped" in agent.lines[-1]
     run(agent.run(once=True))  # next pass: the pending fill is tried again
-    assert store.decided[entry]["decision"] == "saved" and queue.pending == []
-    assert len(store.sales) == 1
+    assert list(waiting(queue)) == [entry] and queue.pending == []
 
 
 def test_a_database_failure_isnt_flagged_as_the_models_decision():
     queue, [entry] = queued(fill_fields())
     store = FakeStore()
-    store.fail_saves = 1
+    store.fail_locks = 1
 
     async def keeps_going(fill, tools):  # a model that tries to flag after the failure
         try:
@@ -325,7 +420,7 @@ def test_the_test_mode_without_ai():
     store = FakeStore()
     agent = make_agent(decide_by_rules, store=store, queue=queue)
     run(agent.handle(ok, dict(queue.entries[0][1])))
-    assert store.decided[ok]["decision"] == "saved"
+    assert waiting(queue)[ok]["reason"] == "Petrol: saved by the test mode without AI."  # waiting for the 10th
     store.status = "fault"
     run(agent.handle(fault, dict(queue.entries[1][1])))
     assert store.decided[fault]["decision"] == "flagged"
@@ -333,10 +428,12 @@ def test_the_test_mode_without_ai():
     tiny = queue.add(fill_fields(litres="0.25"))
     run(agent.handle(tiny, fill_fields(litres="0.25")))
     assert store.decided[tiny]["decision"] == "flagged" and "pump test" in store.decided[tiny]["reason"]
-    store.tank = Decimal("1.00")
+    store.tank = Decimal("30.00")  # 25.40 L of it held for the sale waiting
     entry = queue.add(fill_fields())
     run(agent.handle(entry, fill_fields()))
-    assert store.decided[entry]["decision"] == "flagged" and "holds only 1.00 L" in store.decided[entry]["reason"]
+    assert store.decided[entry]["decision"] == "flagged"
+    assert "has only 4.60 L left for it (25.40 L are held for sales waiting" in store.decided[entry]["reason"]
+    assert list(waiting(queue)) == [ok]
 
 
 # ---- Claude, through the SDK's tool runner, against a fake API --------------------------------------
@@ -387,8 +484,8 @@ def test_claude_finds_the_product_and_saves_the_sale():
     queue, [entry] = queued(fill_fields())
     agent = make_agent(ClaudeDecider(fake.client(), "claude-opus-5-5"), queue=queue)
     run(agent.run(once=True))
-    assert agent.store.decided[entry]["decision"] == "saved"
-    assert agent.store.decided[entry]["reason"] == "Petrol: an ordinary car fill."
+    assert waiting(queue)[entry]["reason"] == "Petrol: an ordinary car fill."
+    assert waiting(queue)[entry]["model"] == "test-model"
 
     first = fake.requests[0]
     assert first["model"] == "claude-opus-5-5"
@@ -401,6 +498,10 @@ def test_claude_finds_the_product_and_saves_the_sale():
     # The lookup's answer went back to Claude: the product from the records.
     result = fake.requests[1]["messages"][-1]["content"][0]
     assert result["type"] == "tool_result" and json.loads(_text(result["content"]))["product"] == "Petrol"
+    # And the save's: accepted, and waiting for the station's 10th sale.
+    saved = json.loads(_text(fake.requests[2]["messages"][-1]["content"][0]["content"]))
+    assert saved == {"accepted": True, "product": "Petrol", "litres": 25.4, "pricePerLitre": 50.0, "total": 1270.0,
+                     "salesWaiting": 1, "batchSize": 10, "salesSavedNow": 0}
 
 
 def test_a_refused_call_goes_back_to_claude_who_can_flag_instead():
@@ -423,8 +524,8 @@ def test_a_claude_refusal_leaves_the_fill_flagged_for_the_owner():
     queue, [entry] = queued(fill_fields())
     agent = make_agent(ClaudeDecider(fake.client(), "claude-opus-5-5"), queue=queue)
     run(agent.run(once=True))
-    assert agent.store.decided[entry]["decision"] == "flagged"
-    assert "stopped with refusal" in agent.store.decided[entry]["reason"]
+    assert agent.db.decided[entry]["decision"] == "flagged"
+    assert "stopped with refusal" in agent.db.decided[entry]["reason"]
 
 
 def test_a_cheaper_model_is_sent_without_the_fallback():
@@ -440,7 +541,7 @@ def test_a_busy_claude_leaves_the_fill_queued():
     queue, [entry] = queued(fill_fields())
     agent = make_agent(ClaudeDecider(fake.client(), "claude-opus-5-5"), queue=queue)
     run(agent.run(once=True))
-    assert agent.store.decided == {} and queue.pending == [entry]
+    assert agent.db.decided == {} and queue.pending == [entry]
     assert "busy or unavailable (HTTP 429)" in agent.lines[-1]
 
 

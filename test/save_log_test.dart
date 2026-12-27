@@ -9,9 +9,9 @@ import 'package:petrolpump_flutter/widgets/app_text_field.dart';
 
 import 'support/fake_api_server.dart';
 
-/// The Logs tab's Save Log, which the app sends to the server (`POST
-/// /stations/{id}/vehicle-logs`): against the fake server, and on the demo
-/// data.
+/// Save Log on the Create Reorder page (the vehicle log form), which the app
+/// sends to the server (`POST /stations/{id}/vehicle-logs`): against the
+/// fake server, and on the demo data.
 
 const _petrolLog = NewVehicleLog(
   vehicle: DeliveryVehicle.self,
@@ -24,9 +24,12 @@ const _petrolLog = NewVehicleLog(
 Finder _field(String label) =>
     find.descendant(of: find.widgetWithText(AppTextField, label), matching: find.byType(EditableText));
 
-/// Opens the Logs tab and fills its form: Self, [fuel], [nozzleName], [litres].
+/// Opens the Create Reorder page (Stock's Create Reorder button) and fills
+/// its form: Self, [fuel], [nozzleName], [litres].
 Future<void> _fillLog(WidgetTester tester, {required String fuel, required String nozzleName, String litres = '25.4'}) async {
-  await tester.tap(find.text('Logs'));
+  await tester.tap(find.text('Stock'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Create Reorder').first);
   await tester.pumpAndSettle();
   final dropdowns = find.byWidgetPredicate((w) => w is DropdownButtonFormField);
   Future<void> choose(int dropdown, String option) async {
@@ -157,7 +160,7 @@ void main() {
     });
   });
 
-  group('The Logs tab', () {
+  group('The Create Reorder page', () {
     testWidgets('Save Log saves the entry, empties the form and lists it first', (tester) async {
       _useTallSurface(tester);
       final session = AppSession()..signInDemo(email: 'owner@example.com');

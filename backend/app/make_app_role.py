@@ -35,6 +35,10 @@ async def _main() -> int:
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 64
+    if settings.supabase:
+        print("The server uses Supabase (USE_SUPABASE=true): its account there is made by "
+              "python -m app.supabase --fix (add --new-password for a new password).", file=sys.stderr)
+        return 1
     admin = admin_settings(settings)
     password = secrets.token_hex(24)
     con = await connect(admin)

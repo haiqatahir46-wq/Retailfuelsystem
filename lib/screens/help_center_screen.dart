@@ -34,7 +34,7 @@ const kDefaultHelpTopics = [
     question: 'What does the low-stock alert mean?',
     answer: 'It means a tank\'s estimated stock has dropped below its '
         'reorder threshold. Tap the alert on the Dashboard to go to Stock, '
-        'then tap Create Reorder to order more fuel. Set Threshold on the '
+        'then tap Create Reorder to record it in the vehicle log. Set Threshold on the '
         'same tank changes the level that triggers the alert.',
   ),
 ];

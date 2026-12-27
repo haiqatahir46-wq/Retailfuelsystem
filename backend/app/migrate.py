@@ -25,6 +25,30 @@ MIGRATIONS_DIR = PROJECT_DIR / "migrations"
 SEED_DIR = PROJECT_DIR / "seed"
 
 
+async def apply_migrations(con) -> list[str]:
+    """Runs every file in migrations/ not yet in schema_migrations, each in
+    its own transaction, and returns their names."""
+    await con.execute(
+        """CREATE TABLE IF NOT EXISTS public.schema_migrations (
+               version    varchar(200) PRIMARY KEY,
+               applied_at timestamp NOT NULL DEFAULT now()
+           )"""
+    )
+    applied = {r["version"] for r in await con.fetch("SELECT version FROM public.schema_migrations")}
+    ran = []
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        if path.name in applied:
+            continue
+        async with con.transaction():
+            # No parameters: asyncpg sends the file as one simple query,
+            # which may hold many statements.
+            await con.execute(path.read_text(encoding="utf-8"))
+            await con.execute("INSERT INTO public.schema_migrations (version) VALUES ($1)", path.name)
+        print(f"Applied {path.name}")
+        ran.append(path.name)
+    return ran
+
+
 async def _main(args: list[str]) -> int:
     unknown = [a for a in args if a not in ("--seed", "--remove-demo")]
     if unknown:
@@ -40,25 +64,13 @@ async def _main(args: list[str]) -> int:
     # account (app/make_app_role.py) can only read and write rows.
     con = await connect(admin_settings(settings))
     try:
-        await con.execute(
-            """CREATE TABLE IF NOT EXISTS public.schema_migrations (
-                   version    varchar(200) PRIMARY KEY,
-                   applied_at timestamp NOT NULL DEFAULT now()
-               )"""
-        )
-        applied = {r["version"] for r in await con.fetch("SELECT version FROM public.schema_migrations")}
-        ran = 0
-        for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-            if path.name in applied:
-                continue
-            async with con.transaction():
-                # No parameters: asyncpg sends the file as one simple query,
-                # which may hold many statements.
-                await con.execute(path.read_text(encoding="utf-8"))
-                await con.execute("INSERT INTO public.schema_migrations (version) VALUES ($1)", path.name)
-            print(f"Applied {path.name}")
-            ran += 1
+        ran = len(await apply_migrations(con))
         print("Tables are up to date." if ran == 0 else f"Applied {ran} migration(s).")
+        if settings.supabase:
+            # A table a migration made gets the same locks as the others:
+            # nothing reaches it through Supabase's public web API.
+            from .supabase import lock_down
+            await lock_down(con)
 
         if "--remove-demo" in args:
             async with con.transaction():
@@ -68,6 +80,14 @@ async def _main(args: list[str]) -> int:
             async with con.transaction():
                 await con.execute((SEED_DIR / "demo.sql").read_text(encoding="utf-8"))
             print("Demo data ready. Sign in as owner@parco.example / demo1234.")
+        if ("--remove-demo" in args or "--seed" in args) and \
+                await con.fetchval("SELECT to_regclass('public.forecast_models') IS NOT NULL"):
+            # The saved forecast networks learned from the sales as they were;
+            # the server trains a new one at its next forecast (app/forecast.py).
+            removed = await con.execute("DELETE FROM forecast_models")
+            if removed != "DELETE 0":
+                print("Saved forecast networks removed (they learned from the old sales); "
+                      "the next forecast trains a new one.")
         return 0
     except Exception as error:  # noqa: BLE001 - reported; the transaction rolled back
         print(f"Failed: {error}", file=sys.stderr)

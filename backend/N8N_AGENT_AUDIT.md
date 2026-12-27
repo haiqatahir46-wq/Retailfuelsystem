@@ -5,6 +5,8 @@
 - the backend routes it uses, [`app/agent_api.py`](app/agent_api.py);
 - its one-click setup, [`n8n/setup.py`](n8n/setup.py) and `start_n8n.bat`.
 
+> **Update, 23 December 2026.** A sale the agent accepts no longer goes to PostgreSQL at once. It waits in Redis until its station has 10, and then all 10 are saved together ([README: Sales wait in Redis until there are 10](README.md#sales-wait-in-redis-until-there-are-10)). The workflow itself didn't change: `save_sale` now answers `accepted`, with how many sales are waiting. `n8n/test_n8n_agent.py` was updated to match: the sale is checked waiting in Redis, then saved with `app.save_waiting_sales`. It has not been run again since. It is set up for station 34, which is no longer in the database, so it needs a station with a device password before it can run. The results below are from 26 November.
+
 ## 1. Verdict
 
 **The agent works end to end.** The real n8n workflow ran against the real backend, PostgreSQL and Redis, with only Claude replaced by a stand-in on this PC. All 13 checks passed: a fill was saved as a sale, a pump test was flagged, an undecided fill was flagged, and a fill whose Claude call failed stayed queued.

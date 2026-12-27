@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/delivery_vehicle.dart';
+import '../models/forecast.dart';
 import '../models/log_entry.dart';
 import '../models/nozzle.dart';
 import '../models/owner.dart';
@@ -247,6 +248,11 @@ class ApiClient {
   Future<List<VehicleLogEntry>> vehicleLogs(String stationId) async =>
       _list(await _send('GET', '/stations/${_path(stationId)}/vehicle-logs')).map(_logEntry).toList();
 
+  /// The station's sales forecast. The first one of a day can take the
+  /// server a few seconds: it trains its neural network then.
+  Future<SalesForecast> forecast(String stationId) async =>
+      _forecast(_map(await _send('GET', '/stations/${_path(stationId)}/forecast')));
+
   // ---- Changes --------------------------------------------------------------
 
   Future<ApiStation> addStation({
@@ -265,6 +271,14 @@ class ApiClient {
 
   Future<ApiStation> updateStationLocation(String stationId, String location) async =>
       _station(await _send('PATCH', '/stations/${_path(stationId)}', body: {'location': location}));
+
+  /// Suspends a station its owner sold, or makes it active again. The
+  /// server refuses a station still being set up, and the owner's last
+  /// station that isn't suspended.
+  Future<ApiStation> setStationSuspended(String stationId, {required bool suspended}) async =>
+      _station(await _send('PATCH', '/stations/${_path(stationId)}', body: {
+        'status': suspended ? 'suspended' : 'active',
+      }));
 
   /// The Logs tab's Save Log. The server checks that the nozzle is the
   /// station's and pumps that fuel, and works out the amount itself.
@@ -360,6 +374,61 @@ class ApiClient {
     return parsed?.toLocal() ?? (throw const ApiException(_unexpected));
   }
 
+  /// A calendar day ("2026-12-27"), as a local date with no time.
+  static DateTime _day(Object? value) {
+    final parsed = DateTime.tryParse(_string(value));
+    return parsed == null ? throw const ApiException(_unexpected) : DateTime(parsed.year, parsed.month, parsed.day);
+  }
+
+  static int _whole(Object? value) => _number(value).toInt();
+
+  static SalesForecast _forecast(Map<String, Object?> m) {
+    if (m['available'] != true) {
+      final reason = m['reason'];
+      return SalesForecast.unavailable(reason is String && reason.isNotEmpty ? reason : 'No forecast yet.');
+    }
+    final model = _map(m['model']);
+    final error = model['testError'];
+    return SalesForecast(
+      days: List.unmodifiable(_list(m['days']).map(_day)),
+      model: ForecastModelInfo(
+        trainedFor: _day(model['trainedFor']),
+        hiddenNeurons: _whole(model['hiddenNeurons']),
+        parameters: _whole(model['parameters']),
+        trainSamples: _whole(model['trainSamples']),
+        testSamples: _whole(model['testSamples']),
+        epochs: _whole(model['epochs']),
+        testError: error == null
+            ? null
+            : ForecastErrors(
+                network: _number(_map(error)['network']),
+                lastWeek: _number(_map(error)['lastWeek']),
+                average: _number(_map(error)['average']),
+              ),
+      ),
+      grades: List.unmodifiable([
+        for (final g in _list(m['products']).map(_map))
+          GradeForecast(
+            fuelName: _string(g['fuelName']),
+            litres: g['litres'] == null ? null : List<double>.unmodifiable(_list(g['litres']).map(_number)),
+            reason: g['reason'] is String ? g['reason'] as String : null,
+          ),
+      ]),
+      tanks: List.unmodifiable([
+        for (final t in _list(m['tanks']).map(_map))
+          TankOutlook(
+            tankId: _string(t['tankId']),
+            fuelName: _string(t['fuelName']),
+            currentVolume: _number(t['currentVolume']),
+            threshold: _number(t['threshold']),
+            alreadyBelow: t['alreadyBelow'] == true,
+            belowOn: t['belowThresholdOn'] == null ? null : _day(t['belowThresholdOn']),
+            known: t['known'] == true,
+          ),
+      ]),
+    );
+  }
+
   static Owner _owner(Object? json) {
     final m = _map(json);
     final since = m['since'];
@@ -379,7 +448,11 @@ class ApiClient {
         id: id,
         name: _string(m['name']),
         location: m['location'] is String ? m['location'] as String : '',
-        status: m['status'] == 'pending' ? StationStatus.pending : StationStatus.active,
+        status: switch (m['status']) {
+          'pending' => StationStatus.pending,
+          'suspended' => StationStatus.suspended,
+          _ => StationStatus.active,
+        },
         tanks: [
           for (final t in tanks.tanks)
             TankConfig(id: t.id, fuelName: t.fuelName, capacity: t.capacity, threshold: t.threshold),

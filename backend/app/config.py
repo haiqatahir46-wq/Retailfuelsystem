@@ -6,6 +6,10 @@ without editing it. Secrets live only in .env, which is git-ignored.
 
 The file is found next to this package, not in the current directory, so
 `python -m app` works from any folder.
+
+The database is PostgreSQL on this PC (DB_*), or the Supabase project in
+the cloud when USE_SUPABASE=true (SUPABASE_DB_*; app/supabase.py moves the
+data there and makes the server's own account, SUPABASE_APP_PASSWORD).
 """
 from __future__ import annotations
 
@@ -32,9 +36,9 @@ class Settings:
     db_port: int
     db_name: str
     db_user: str
-    db_password: str
+    db_password: str = field(repr=False)
     db_ssl: bool
-    redis_url: str
+    redis_url: str = field(repr=False)       # holds the Redis password; redis_where is safe to show
     server_host: str
     server_port: int
     cors_origin: str
@@ -55,6 +59,11 @@ class Settings:
     # app.make_app_role). Empty: DB_USER does everything.
     db_admin_user: str = ""
     db_admin_password: str = field(default="", repr=False)
+    # True when the database is the Supabase one (USE_SUPABASE=true in
+    # .env, see supabase_settings), not PostgreSQL on this PC.
+    supabase: bool = False
+    # Connections the API server keeps open at most.
+    db_pool_max: int = 10
 
     @property
     def redis_where(self) -> str:
@@ -115,7 +124,24 @@ def redis_url_from(
     return f"{scheme}://{auth}{host}:{port}"
 
 
-def load_settings(path: Path = ENV_FILE) -> Settings:
+# The server's own limited account in the Supabase database (python -m
+# app.supabase makes it), like parco_app on this PC (app/make_app_role.py).
+SUPABASE_APP_ROLE = "parco_app"
+SUPABASE_POOL_MAX = 5
+
+
+def supabase_login(role: str, admin_user: str) -> str:
+    """The user name [role] signs in with. Supabase's pooler wants
+    <role>.<project ref>, the ref being what follows "postgres." in the
+    administrator's user name; a direct connection wants the role alone."""
+    _, dot, ref = admin_user.partition(".")
+    return f"{role}.{ref}" if dot and ref else role
+
+
+def load_settings(path: Path = ENV_FILE, *, supabase: bool | None = None) -> Settings:
+    """The settings from .env. With USE_SUPABASE=true the database is the
+    Supabase one (SUPABASE_DB_* below) instead of DB_*; [supabase] says
+    which to use regardless (python -m app.supabase needs both)."""
     values = {**read_env_file(path), **os.environ}
 
     def optional(key: str, fallback: str) -> str:
@@ -136,14 +162,51 @@ def load_settings(path: Path = ENV_FILE) -> Settings:
             raise ConfigError(f'{key} must be a port number from 1 to 65535, but it is "{raw}".')
         return int(raw)
 
+    use_supabase = optional("USE_SUPABASE", "false").lower() == "true" if supabase is None else supabase
+    if use_supabase:
+        # The Supabase project's Connect panel, "Session pooler": host, port,
+        # database and user (postgres.<project ref>), and the database
+        # password chosen when the project was made. The server signs in
+        # as its own limited account once python -m app.supabase --move has
+        # made it (SUPABASE_APP_PASSWORD); until then, as the administrator.
+        def needed(key: str) -> str:
+            value = (values.get(key) or "").strip()
+            if not value:
+                raise ConfigError(f"{key} is not set. Fill in the Supabase settings in .env "
+                                  f"(README.md, \"Moving the database to Supabase\").")
+            return value
+
+        admin_user, admin_password = needed("SUPABASE_DB_USER"), values.get("SUPABASE_DB_PASSWORD", "")
+        if not admin_password:
+            raise ConfigError("SUPABASE_DB_PASSWORD is not set: the database password of your Supabase project.")
+        app_password = values.get("SUPABASE_APP_PASSWORD", "")
+        database = dict(
+            db_host=needed("SUPABASE_DB_HOST"),
+            db_port=port("SUPABASE_DB_PORT", 5432),
+            db_name=optional("SUPABASE_DB_NAME", "postgres"),
+            db_user=supabase_login(SUPABASE_APP_ROLE, admin_user) if app_password else admin_user,
+            db_password=app_password or admin_password,
+            db_ssl=True,
+            db_admin_user=admin_user if app_password else "",
+            db_admin_password=admin_password if app_password else "",
+            supabase=True,
+            db_pool_max=SUPABASE_POOL_MAX,
+        )
+    else:
+        database = dict(
+            db_host=optional("DB_HOST", "localhost"),
+            db_port=port("DB_PORT", 5432),
+            db_name=required("DB_NAME"),
+            db_user=required("DB_USER"),
+            # Not stripped: a password may legitimately start or end with a space.
+            db_password=values.get("DB_PASSWORD", ""),
+            db_ssl=optional("DB_SSL", "false").lower() == "true",
+            db_admin_user=optional("DB_ADMIN_USER", ""),
+            db_admin_password=values.get("DB_ADMIN_PASSWORD", ""),
+        )
+
     return Settings(
-        db_host=optional("DB_HOST", "localhost"),
-        db_port=port("DB_PORT", 5432),
-        db_name=required("DB_NAME"),
-        db_user=required("DB_USER"),
-        # Not stripped: a password may legitimately start or end with a space.
-        db_password=values.get("DB_PASSWORD", ""),
-        db_ssl=optional("DB_SSL", "false").lower() == "true",
+        **database,
         redis_url=redis_url_from(
             optional("REDIS_URL", ""),
             host=optional("REDIS_HOST", "localhost"),
@@ -162,8 +225,6 @@ def load_settings(path: Path = ENV_FILE) -> Settings:
         agent_model=optional("AGENT_MODEL", DEFAULT_AGENT_MODEL),
         agent_api_key=optional("AGENT_API_KEY", ""),
         two_step_key=optional("TWO_STEP_KEY", ""),
-        db_admin_user=optional("DB_ADMIN_USER", ""),
-        db_admin_password=values.get("DB_ADMIN_PASSWORD", ""),
     )
 
 

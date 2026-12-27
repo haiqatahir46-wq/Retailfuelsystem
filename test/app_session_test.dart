@@ -7,6 +7,7 @@ import 'package:petrolpump_flutter/models/nozzle.dart';
 import 'package:petrolpump_flutter/models/sales.dart';
 import 'package:petrolpump_flutter/models/station.dart';
 import 'package:petrolpump_flutter/models/tank_stock.dart';
+import 'package:petrolpump_flutter/services/api_client.dart';
 import 'package:petrolpump_flutter/state/app_session.dart';
 import 'package:petrolpump_flutter/state/ids.dart';
 
@@ -238,6 +239,65 @@ void main() {
       final st = s.stationById('station-1')!;
       expect(st.location, 'Main Bazaar, Pattoki');
       expect(st.name, 'Amir Filling, Pattoki');
+    });
+  });
+
+  group('suspending a station', () {
+    test('a suspended station stays listed with its data, and can be made active again', () async {
+      final s = _demoSession();
+      final orders = s.purchaseOrdersFor('station-2').length;
+      await s.setStationSuspended('station-2', suspended: true);
+      expect(s.stationById('station-2')!.status, StationStatus.suspended);
+      expect(s.stations, hasLength(2));
+      expect(s.purchaseOrdersFor('station-2'), hasLength(orders)); // its history stays
+      expect(s.currentStationId, 'station-1');
+
+      await s.setStationSuspended('station-2', suspended: false);
+      expect(s.stationById('station-2')!.status, StationStatus.active);
+    });
+
+    test("a suspended station can't be selected", () async {
+      final s = _demoSession();
+      await s.setStationSuspended('station-2', suspended: true);
+      s.selectStation('station-2');
+      expect(s.currentStationId, 'station-1');
+    });
+
+    test('suspending the current station switches to one that is not suspended', () async {
+      final s = _demoSession();
+      await s.setStationSuspended('station-1', suspended: true);
+      expect(s.currentStationId, 'station-2');
+    });
+
+    test("the last station that isn't suspended is refused, and says why", () async {
+      final s = _demoSession();
+      await s.setStationSuspended('station-2', suspended: true);
+      const message = "You can't suspend all your stations. Keep at least one active.";
+      expect(s.suspendRefusal('station-1'), message);
+      await expectLater(
+        s.setStationSuspended('station-1', suspended: true),
+        throwsA(isA<ApiException>().having((e) => e.message, 'message', message)),
+      );
+      expect(s.stationById('station-1')!.isSuspended, isFalse);
+      expect(s.suspendRefusal('station-2'), isNull); // already suspended: nothing to refuse
+    });
+
+    test("a station still being set up can't be suspended", () async {
+      final s = await _signedUp(count: 2); // the second is pending
+      final pending = s.stations[1];
+      expect(pending.status, StationStatus.pending);
+      expect(s.suspendRefusal(pending.id), "This station isn't set up yet, so it can't be suspended or made active.");
+      await expectLater(s.setStationSuspended(pending.id, suspended: true), throwsA(isA<ApiException>()));
+      expect(s.stationById(pending.id)!.status, StationStatus.pending);
+    });
+
+    test('an unknown station, or one already in that state, changes nothing', () async {
+      final s = _demoSession();
+      var notified = 0;
+      s.addListener(() => notified++);
+      await s.setStationSuspended('no-such-station', suspended: true);
+      await s.setStationSuspended('station-2', suspended: false); // already active
+      expect(notified, 0);
     });
   });
 

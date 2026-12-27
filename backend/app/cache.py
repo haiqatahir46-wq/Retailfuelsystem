@@ -33,15 +33,24 @@ Redis can't sign in with what they see.
                            devices, each waiting for the AI sales agent; the
                            agent's consumer group is "sales-agent", and an
                            entry is acknowledged only once its decision is
-                           saved in PostgreSQL (the newest 10,000 are kept)
+                           kept: a flag in PostgreSQL, a sale in
+                           sales-waiting:<station> (the newest 10,000 are kept)
+- sales-waiting:<station>  the sales the AI agent accepted for the station, one
+                           field per fill (its stream id) holding the sale as
+                           JSON, until the station has 10; then all 10 go to
+                           PostgreSQL in one transaction (app/waiting_sales.py)
+- sales-waiting-fills      the station each waiting sale belongs to, by fill,
+                           so a fill waiting there is never decided again
 - sales-agent:alive        set by the AI sales agent while it runs, for 60 seconds
 - agent-attempts:<fill>    how many times the n8n agent has been handed a fill
                            (app/agent_api.py); after 5 the fill is flagged,
                            for a day
 
 Losing Redis signs people out and empties caches. It can also lose fills
-the agent hasn't looked at yet; every decided fill and every sale lives in
-PostgreSQL.
+the agent hasn't looked at yet, and each station's sales waiting to be
+saved (at most 9 each). Every flagged fill and every saved sale lives in
+PostgreSQL. Keep the Redis Cloud database's data persistence on, so a
+restart of Redis doesn't empty it.
 
 Redis Cloud closes connections that sit idle. The client checks a pooled
 connection before using it after 30 s of quiet (health_check_interval) and
@@ -84,6 +93,17 @@ TWO_STEP_TICKET_SECONDS = 5 * 60
 
 def agent_tries_key(fill_id: str) -> str:
     return f"agent-attempts:{fill_id}"
+
+
+# Accepted sales wait in Redis until their station has this many, then go to
+# PostgreSQL together (app/waiting_sales.py).
+SALES_BATCH_SIZE = 10
+WAITING_SALES_INDEX = "sales-waiting-fills"
+WAITING_SALES_PATTERN = "sales-waiting:*"
+
+
+def waiting_sales_key(station_id: int | str) -> str:
+    return f"sales-waiting:{station_id}"
 
 
 # Redis Cloud's plan caps open connections (30 on the free plan), shared by

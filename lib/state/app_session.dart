@@ -8,6 +8,7 @@ import '../data/demo_sales.dart' as demo;
 import '../data/demo_stations.dart';
 import '../data/demo_tanks.dart' as demo;
 import '../models/delivery_vehicle.dart';
+import '../models/forecast.dart';
 import '../models/log_entry.dart';
 import '../models/nozzle.dart';
 import '../models/owner.dart';
@@ -189,6 +190,8 @@ class AppSession extends ChangeNotifier {
   final Map<String, _StationData> _server = {};
   final Set<String> _loading = {};
   final Map<String, String> _loadErrors = {};
+  final Map<String, SalesForecast> _forecasts = {};
+  final Set<String> _forecastLoading = {};
   Timer? _refreshTimer;
 
   /// Bumped whenever the signed-in session ends, so a reply that arrives
@@ -402,7 +405,9 @@ class AppSession extends ChangeNotifier {
       for (final s in stations) {
         _server[s.station.id] = _StationData(tanks: s.tanks, pending: s.pendingLitres, nozzles: s.station.nozzles);
       }
-      _currentStationId = _stations.isEmpty ? null : _stations.first.id;
+      // The first station that isn't suspended (one the owner sold can't be
+      // opened); the first of any, should every one be suspended.
+      _currentStationId = (_stations.where((s) => !s.isSuspended).firstOrNull ?? _stations.firstOrNull)?.id;
       notifyListeners();
       _refreshTimer = Timer.periodic(refreshInterval, (_) => refresh());
       if (_currentStationId != null) await _loadStation(_currentStationId!);
@@ -448,10 +453,15 @@ class AppSession extends ChangeNotifier {
     _server.clear();
     _loading.clear();
     _loadErrors.clear();
+    _forecasts.clear();
+    _forecastLoading.clear();
   }
 
   @override
   void dispose() {
+    // A reply still on its way (the forecast loads on its own) is dropped,
+    // as after a sign-out.
+    _generation++;
     _refreshTimer?.cancel();
     _api?.close();
     super.dispose();
@@ -503,6 +513,7 @@ class AppSession extends ChangeNotifier {
         complete: true,
       );
       _loadErrors.remove(stationId);
+      unawaited(_loadForecast(stationId));
     } on ApiException catch (error) {
       if (generation != _generation || quiet) return;
       _loadErrors[stationId] = error.message;
@@ -511,6 +522,27 @@ class AppSession extends ChangeNotifier {
         _loading.remove(stationId);
         notifyListeners();
       }
+    }
+  }
+
+  /// Loads [stationId]'s sales forecast after the rest, on its own: the
+  /// first one of a day can take the server a few seconds (it trains its
+  /// neural network then), and the tabs don't wait for it. A failure is
+  /// silent and keeps the last forecast (or none): it is extra, and the
+  /// next refresh tries again.
+  Future<void> _loadForecast(String stationId) async {
+    final api = _api;
+    if (api == null || !_forecastLoading.add(stationId)) return;
+    final generation = _generation;
+    try {
+      final forecast = await api.forecast(stationId);
+      if (generation != _generation || stationById(stationId) == null) return;
+      _forecasts[stationId] = forecast;
+      notifyListeners();
+    } on ApiException {
+      // Not shown; see above.
+    } finally {
+      if (generation == _generation) _forecastLoading.remove(stationId);
     }
   }
 
@@ -597,11 +629,66 @@ class AppSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Why [stationId] can't be suspended right now, or null if it can: a
+  /// station still being set up can't be, nor the owner's last station that
+  /// isn't suspended (the main tabs need one to show). The same rules the
+  /// server enforces, so the app can say so before asking to confirm.
+  String? suspendRefusal(String stationId) {
+    final station = stationById(stationId);
+    if (station == null || station.isSuspended) return null;
+    if (station.status == StationStatus.pending) {
+      return "This station isn't set up yet, so it can't be suspended or made active.";
+    }
+    if (_stations.where((s) => !s.isSuspended).length <= 1) {
+      return "You can't suspend all your stations. Keep at least one active.";
+    }
+    return null;
+  }
+
+  /// Suspends a station the owner has sold ([suspended] true), or makes a
+  /// suspended one active again. A suspended station stays in [stations],
+  /// marked so, with its history; it can't be the current station, and
+  /// with the server nothing new is recorded for it and its device and
+  /// Station ID sign-ins stop working. Suspending the current station
+  /// switches the tabs to the first one that isn't suspended. A refusal
+  /// ([suspendRefusal], or the server's) throws [ApiException].
+  Future<void> setStationSuspended(String stationId, {required bool suspended}) async {
+    final station = stationById(stationId);
+    if (station == null || station.isSuspended == suspended) return;
+    if (suspended) {
+      final refusal = suspendRefusal(stationId);
+      if (refusal != null) throw ApiException(refusal);
+    }
+    var status = suspended ? StationStatus.suspended : StationStatus.active;
+    final api = _api;
+    if (api != null) {
+      final generation = _generation;
+      final updated = await api.setStationSuspended(stationId, suspended: suspended);
+      if (generation != _generation) return;
+      status = updated.station.status;
+    }
+    _stations = List.unmodifiable([
+      for (final s in _stations)
+        if (s.id == stationId) s.copyWith(status: status) else s,
+    ]);
+    if (_currentStationId == stationId && status == StationStatus.suspended) {
+      final next = _stations.where((s) => !s.isSuspended).firstOrNull;
+      if (next != null) {
+        _currentStationId = null; // so selectStation sees a change
+        selectStation(next.id);
+        return;
+      }
+    }
+    notifyListeners();
+  }
+
   /// Makes [stationId] the station the main tabs show. Ignored for a
-  /// station the owner doesn't have. With the server, its data is
-  /// (re)loaded; the tabs show it loading until it arrives.
+  /// station the owner doesn't have, and for a suspended one. With the
+  /// server, its data is (re)loaded; the tabs show it loading until it
+  /// arrives.
   void selectStation(String stationId) {
-    if (stationById(stationId) == null || stationId == _currentStationId) return;
+    final station = stationById(stationId);
+    if (station == null || station.isSuspended || stationId == _currentStationId) return;
     _currentStationId = stationId;
     notifyListeners();
     if (usesServer) unawaited(_loadStation(stationId, quiet: hasDataFor(stationId)));
@@ -744,6 +831,11 @@ class AppSession extends ChangeNotifier {
   }
 
   // ---- Per-station lookups ----
+
+  /// The station's sales forecast from the server's neural network, once
+  /// it has arrived; null until then, and always on demo data (the
+  /// forecast is made by the server).
+  SalesForecast? forecastFor(String stationId) => stationById(stationId) == null ? null : _forecasts[stationId];
 
   /// This station's sales for [period], oldest row first. The Dashboard,
   /// its reports and the Nozzles tab all read this.

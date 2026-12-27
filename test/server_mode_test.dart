@@ -215,6 +215,39 @@ void main() {
       expect(server.requests.last, 'POST /auth/logout');
       session.dispose();
     });
+
+    test('suspending a station sends its status; the tabs move to one that is active', () async {
+      final server = FakeApiServer()..secondStation = true;
+      final session = AppSession(api: server.api());
+      addTearDown(session.dispose);
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      expect(session.currentStationId, '3');
+
+      await session.setStationSuspended('3', suspended: true);
+      expect(server.lastStationPatch, {'status': 'suspended'});
+      expect(server.requests, contains('PATCH /stations/3'));
+      expect(session.stationById('3')!.status, StationStatus.suspended);
+      expect(session.currentStationId, '4');
+
+      // Now the only active station: refused before anything is sent.
+      await expectLater(session.setStationSuspended('4', suspended: true), throwsA(isA<ApiException>()));
+      expect(server.requests, isNot(contains('PATCH /stations/4')));
+
+      await session.setStationSuspended('3', suspended: false);
+      expect(server.lastStationPatch, {'status': 'active'});
+      expect(session.stationById('3')!.status, StationStatus.active);
+    });
+
+    test('a sign-in starts on a station that is not suspended', () async {
+      final server = FakeApiServer()
+        ..secondStation = true
+        ..statuses['3'] = 'suspended';
+      final session = AppSession(api: server.api());
+      addTearDown(session.dispose);
+      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      expect(session.stationById('3')!.status, StationStatus.suspended);
+      expect(session.currentStationId, '4');
+    });
   });
 
   group('Two-step login', () {

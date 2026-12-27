@@ -16,12 +16,17 @@ from .db import REQUIRED_COLUMNS, connect
 
 async def _check_postgres(settings: Settings) -> bool:
     where = f"{settings.db_host}:{settings.db_port}/{settings.db_name} as {settings.db_user}"
+    if settings.supabase:
+        where = f"Supabase ({where})"
     try:
         con = await connect(settings)
     except Exception as error:  # noqa: BLE001 - reported, with what to check
         print(f"PostgreSQL: could NOT connect to {where}")
         print(f"  {error}")
-        print("  Check DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD in .env, and that the database exists.")
+        if settings.supabase:
+            print("  Check the SUPABASE_* settings in .env; python -m app.supabase --check says more.")
+        else:
+            print("  Check DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD in .env, and that the database exists.")
         return False
     try:
         version = await con.fetchval("SHOW server_version")

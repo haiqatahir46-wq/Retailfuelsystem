@@ -81,13 +81,19 @@ BEGIN
       END LOOP;
 
       -- A year of sales, oldest first, ending today: each day the grade
-      -- sells 85%-115% of its usual volume, split across its nozzles.
+      -- sells 85%-115% of its usual volume, split across its nozzles, times
+      -- a weekly pattern: Saturday 110%, Friday 95%, Sunday 85%, other days
+      -- 100%. The pattern is made up (it isn't measured from a real station);
+      -- it gives the sales forecast's neural network (app/forecast.py)
+      -- something to learn beyond the average.
       -- MATERIALIZED makes each random litre figure a single value, so the
       -- total always equals litres x price (sales_total_matches_liters).
       -- Today's sales are capped at the current time.
       WITH sale AS MATERIALIZED (
         SELECT n.nozzle_id,
-               round((g.base * st.scale * (0.85 + 0.3 * random()) / g.nozzle_count)::numeric, 2) AS liters,
+               round((g.base * st.scale
+                      * CASE extract(isodow FROM d) WHEN 6 THEN 1.10 WHEN 5 THEN 0.95 WHEN 7 THEN 0.85 ELSE 1.0 END
+                      * (0.85 + 0.3 * random()) / g.nozzle_count)::numeric, 2) AS liters,
                LEAST(d + interval '9 hours' + (n.nozzle_id % 40) * interval '7 minutes', localtimestamp) AS sale_time
         FROM generate_series(date_trunc('day', localtimestamp) - interval '364 days',
                              date_trunc('day', localtimestamp), interval '1 day') AS d

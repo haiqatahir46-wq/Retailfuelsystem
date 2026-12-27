@@ -3158,6 +3158,14 @@
                   "    pm.expect(f.reason).to.be.a(\"string\").and.not.be.empty;",
                   "    pm.expect(f.saleId === null).to.eql(f.decision === \"flagged\");",
                   "  });",
+                  "});",
+                  "pm.test(\"Sales waiting in Redis for the station's 10th\", () => {",
+                  "  pm.expect(body.batchSize).to.eql(10);",
+                  "  pm.expect(body.waitingSales).to.be.an(\"array\").with.length.below(10);",
+                  "  body.waitingSales.forEach(s => {",
+                  "    pm.expect([\"Petrol\", \"Diesel\", \"Hi-Octane\"]).to.include(s.product);",
+                  "    pm.expect(s.amount).to.eql(Math.round(s.litres * s.pricePerLitre * 100) / 100);",
+                  "  });",
                   "});"
                 ]
               }

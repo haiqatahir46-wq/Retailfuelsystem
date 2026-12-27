@@ -6,16 +6,16 @@ import '../models/sales.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_decorations.dart';
 import '../utils/validators.dart';
-import '../widgets/app_bottom_nav_bar.dart';
 import '../widgets/app_text_field.dart';
 import '../widgets/empty_state.dart';
 
-/// Opened from the "Logs" tab in the bottom nav. Same UX as the Figma
-/// reference (Manual Vehicle Log form: Vehicle/Fuel Type/Pump-Nozzle/
+/// The "Create Reorder" page, opened from Stock's Create Reorder button
+/// (and Threshold's Reorder button): the vehicle log form. Same UX as the
+/// Figma reference's Manual Vehicle Log (Vehicle/Fuel Type/Pump-Nozzle/
 /// Litres Dispensed/Total Amount/Transaction Status, Save Log + Clear,
-/// then a Recent Entries list) - only the visual styling changed, from
-/// the gray wireframe to PARCO's brand colors. Keeps the bottom nav,
-/// since this is a tab, not a drill-down.
+/// then a Recent Entries list) - only the visual styling changed, from the
+/// gray wireframe to PARCO's brand colors. A drill-down, so a back arrow
+/// ([onBack]) and no bottom nav.
 ///
 /// [entries] and [nozzles] are ONE station's, from the session
 /// (MainTabsFlow passes session.logsFor / session.nozzlesFor): the Recent
@@ -37,7 +37,7 @@ class LogsScreen extends StatefulWidget {
   final String stationName;
   final List<VehicleLogEntry> entries;
   final List<Nozzle> nozzles;
-  final ValueChanged<int> onNavTap;
+  final VoidCallback? onBack;
 
   /// Stores the entry; true once it was saved. A refusal is the caller's to
   /// show (the form keeps what was typed).
@@ -51,7 +51,7 @@ class LogsScreen extends StatefulWidget {
     required this.stationName,
     required this.entries,
     required this.nozzles,
-    required this.onNavTap,
+    this.onBack,
     this.onSaveLog,
   });
 }
@@ -204,6 +204,7 @@ class _LogsScreenState extends State<LogsScreen> {
   @override
   Widget build(BuildContext context) {
     final entries = widget.entries;
+    final onBack = widget.onBack;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -211,6 +212,13 @@ class _LogsScreenState extends State<LogsScreen> {
         backgroundColor: AppColors.cardBackground,
         elevation: 0,
         foregroundColor: AppColors.primaryText,
+        leading: onBack == null
+            ? null
+            : IconButton(
+                icon: const Icon(Icons.arrow_back),
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                onPressed: onBack,
+              ),
         title: Text(
           widget.stationName,
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.primaryText),
@@ -232,7 +240,7 @@ class _LogsScreenState extends State<LogsScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'Manual Vehicle Log',
+                'Create Reorder',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.primaryText),
               ),
               const SizedBox(height: 16),
@@ -327,7 +335,6 @@ class _LogsScreenState extends State<LogsScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: AppBottomNavBar(currentIndex: AppTab.logs, onTap: widget.onNavTap),
     );
   }
 }

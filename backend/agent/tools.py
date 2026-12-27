@@ -5,6 +5,9 @@ amounts from the model: they act on the one fill they were made for, find
 its product in the database, and work out the money themselves. Whatever
 the model writes, a sale can only ever be this fill, at its own litres and
 the price list's price, and only if its tank holds that much fuel.
+
+The store they are given is app.waiting_sales.WaitingSales: an accepted sale
+waits in Redis until its station has 10, then the 10 are saved together.
 """
 from __future__ import annotations
 
@@ -137,18 +140,17 @@ class FillTools:
                 ended_at=self.fill.ended_at, reason=reason, model=self.model,
             )
         except NotEnoughFuel as short:
-            raise ToolRefused(
-                f"Not saved: the tank holds only {short.in_tank} L, less than this {self.fill.litres} L fill. "
-                f"Flag the fill instead."
-            ) from None
+            raise ToolRefused(short.refusal(self.fill.litres)) from None
         except Exception as error:  # noqa: BLE001
             self._fail(error)
         if sale is None:
             self.decision = Decision("already", "decided before", self.context["product"])
             return "This fill was already decided. Stop now."
         self.decision = Decision("saved", reason, sale["product"], sale)
-        return _json({"saved": True, "saleId": sale["saleId"], "product": sale["product"],
-                      "litres": sale["litres"], "pricePerLitre": sale["unitPrice"], "total": sale["total"]})
+        return _json({"accepted": True, "product": sale["product"], "litres": sale["litres"],
+                      "pricePerLitre": sale["unitPrice"], "total": sale["total"],
+                      "salesWaiting": sale["waiting"], "batchSize": sale["batchSize"],
+                      "salesSavedNow": sum(r["decision"] == "saved" for r in sale["saved"])})
 
     async def flag_fill(self, reason: str) -> str:
         reason = self._check_reason(reason)

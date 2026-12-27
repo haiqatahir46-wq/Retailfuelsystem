@@ -12,8 +12,9 @@ import '../widgets/tank_widgets.dart';
 /// StockScreen. Lists every tank (reusing the same TankStock data
 /// StockScreen already shows, so the numbers never drift apart) with its
 /// current threshold and a field for a new one. Each card's Reorder button
-/// ([onReorder]) opens CreateReorderScreen on top of this one, whose back
-/// arrow returns here. No bottom nav (this is a drill-down, not a tab),
+/// ([onReorder]) opens the "Create Reorder" page (the vehicle log form) on
+/// top of this one, whose back arrow returns here. No bottom nav (this is a
+/// drill-down, not a tab),
 /// just a back arrow to return to Stock.
 ///
 /// A new threshold must be at least 1 L and no more than the tank holds

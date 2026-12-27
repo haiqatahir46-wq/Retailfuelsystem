@@ -71,6 +71,76 @@ class FakeApiServer {
   /// Set to send each sales row's revenue, as the real server does.
   bool recordedRevenue = false;
 
+  /// Set to give the owner a second station ('4', with no tanks or
+  /// nozzles yet), so one can be suspended: the last active one can't be.
+  bool secondStation = false;
+
+  /// The sales forecast: ready (forecastJson), or the real server's answer
+  /// for too little history when [forecastReady] is false; [failForecast]
+  /// makes it fail (500) while the rest of the station loads.
+  bool forecastReady = true;
+  bool failForecast = false;
+
+  /// As backend/app/forecast.py sends it: Petrol forecast (123,969.5 L over
+  /// the 7 days), Diesel not yet, and tank 7 already below its threshold.
+  static const forecastJson = {
+    'available': true,
+    'stationId': '3',
+    'days': ['2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'],
+    'model': {
+      'id': '2',
+      'trainedFor': '2026-12-27',
+      'trainedAt': '2026-12-27T04:00:00Z',
+      'window': 28,
+      'horizon': 7,
+      'hiddenNeurons': 16,
+      'parameters': 695,
+      'series': 6,
+      'trainSamples': 1644,
+      'validationSamples': 132,
+      'testSamples': 132,
+      'epochs': 402,
+      'testError': {'network': 0.0356, 'lastWeek': 0.0492, 'average': 0.0626},
+    },
+    'products': [
+      {
+        'fuelName': 'Petrol',
+        'ready': true,
+        'litres': [17000.0, 17500.5, 18000.0, 17200.0, 19500.0, 16800.0, 17969.0],
+        'total': 123969.5,
+        'reason': null,
+      },
+      {'fuelName': 'Diesel', 'ready': false, 'litres': null, 'total': null, 'reason': 'Needs 28 days of sales history; has 12.'},
+    ],
+    'tanks': [
+      {
+        'tankId': '7',
+        'fuelName': 'Petrol',
+        'currentVolume': 7000.0,
+        'threshold': 18000.0,
+        'alreadyBelow': true,
+        'belowThresholdOn': '2026-12-27',
+        'known': true,
+      },
+    ],
+  };
+
+  /// Each station's status, as the server keeps it, and the last body sent
+  /// to PATCH /stations/{id}.
+  final statuses = <String, String>{'3': 'active', '4': 'active'};
+  Map<String, Object?>? lastStationPatch;
+
+  Map<String, Object?> _station(String id) => id == '3'
+      ? {
+          'id': '3',
+          'name': 'Amir Filling, Pattoki',
+          'location': 'Pattoki, Punjab',
+          'status': statuses['3'],
+          'tanks': [_tank],
+          'nozzles': [_nozzle],
+        }
+      : {'id': '4', 'name': 'Lahore Fuels', 'location': 'Lahore', 'status': statuses['4'], 'tanks': [], 'nozzles': []};
+
   Map<String, Object?> get _tank => {
         'id': '7',
         'stationId': '3',
@@ -175,12 +245,27 @@ class FakeApiServer {
       return json({'twoStep': false});
     }
     if (path == '/stations') {
-      return json([
-        {'id': '3', 'name': 'Amir Filling, Pattoki', 'location': 'Pattoki, Punjab', 'status': 'active', 'tanks': [_tank], 'nozzles': [_nozzle]},
-      ]);
+      return json([_station('3'), if (secondStation) _station('4')]);
     }
+    if (request.method == 'PATCH' && (path == '/stations/3' || (secondStation && path == '/stations/4'))) {
+      final sent = body();
+      lastStationPatch = sent;
+      final id = path.split('/').last;
+      final status = sent['status'];
+      if (status is String) statuses[id] = status;
+      return json(_station(id));
+    }
+    // Station 4 has nothing recorded yet.
+    if (secondStation && path.startsWith('/stations/4/')) return json([]);
     if (failStationData && path.startsWith('/stations/3/')) {
       return json({'error': 'Something went wrong on the server.'}, 500);
+    }
+    if (path == '/stations/3/forecast') {
+      if (failForecast) return json({'error': 'Something went wrong on the server.'}, 500);
+      if (!forecastReady) {
+        return json({'available': false, 'stationId': '3', 'reason': 'Needs 28 days of sales history; has 12.'});
+      }
+      return json(forecastJson);
     }
     if (path == '/stations/3/tanks') return json([_tank]);
     if (path == '/stations/3/nozzles') return json([_nozzle]);

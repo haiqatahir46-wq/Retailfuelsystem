@@ -556,7 +556,7 @@ The same station ID and password also sign **people** in to the app: on the logi
 
 ### 16. AI sales agent (a finished fill becomes a sale)
 
-When a pump finishes a fill, the device sends it to the backend. It waits in Redis until the **AI sales agent** (Claude) finds its product and decides whether it is a real sale. A saved fill becomes a sale in PostgreSQL.
+When a pump finishes a fill, the device sends it to the backend. It waits in Redis until the **AI sales agent** (Claude) finds its product and decides whether it is a real sale. An accepted sale then waits in Redis with the station's others, and when the station has **10**, all 10 become sales in PostgreSQL together. Test 53 saves it sooner, with one command.
 
 ➜ **First:**
 1. Start the agent: in `C:\Flutter\petrolpump_flutter\backend`, **double-click `start_agent.bat`** and leave its window open next to the server's. It needs `ANTHROPIC_API_KEY=...` in `.env`. Without a key, run this in a terminal **after** Test 51 instead: `.\.venv\Scripts\python.exe -m agent --no-ai --once` (a test mode without AI).
@@ -574,23 +574,27 @@ In each test below, the **Body** block is what you type in. The **Expect** block
   ```json
   {"fillId":"1795342742417-0","status":"waiting for the AI sales agent"}
   ```
-- ✔ Within a few seconds, the agent's window shows its decision, e.g. `Petrol | Petrol: an ordinary car fill. -> saved as sale 65701, Rs 1,270.00`.
+- ✔ Within a few seconds, the agent's window shows its decision, e.g. `Petrol | Petrol: an ordinary car fill. -> accepted as a sale, Rs 1,270.00; waiting in Redis (1 of 10)`.
 
 **Test 52: See the agent's decision**
 - `GET {{baseUrl}}/stations/{{stationId}}/fills`, **Auth:** token
-- **Expect** (comes back): `200 OK`, newest first
+- **Expect** (comes back): `200 OK`. The sale is in `waitingSales` (oldest first), not yet in `fills` (the decisions saved in PostgreSQL, newest first):
   ```json
-  {"agentRunning":true,"fills":[{"id":"2","nozzleId":"179","pumpNumber":1,"nozzleNumber":1,
-   "product":"Petrol","litres":25.4,"endedAt":"2026-11-22T10:19:00.522126Z","decision":"saved",
-   "reason":"Petrol: an ordinary car fill.","saleId":"65701","amount":1270.0,
-   "decidedBy":"claude-opus-5-5","decidedAt":"2026-11-22T10:19:07.381002Z"}]}
+  {"agentRunning":true,"fills":[],
+   "waitingSales":[{"fillId":"1795342742417-0","nozzleId":"179","pumpNumber":1,"nozzleNumber":1,
+   "product":"Petrol","litres":25.4,"pricePerLitre":50.0,"amount":1270.0,
+   "endedAt":"2026-11-22T10:19:00.522126Z","reason":"Petrol: an ordinary car fill.",
+   "decidedBy":"claude-opus-5-5","decidedAt":"2026-11-22T10:19:07.381002Z"}],"batchSize":10}
   ```
 - ✔ `"product"` is the fuel in that nozzle's tank, found by the agent from the records.
 - ✔ `"amount"` = litres × that fuel's price (25.4 × Rs 50 = 1,270 for Petrol).
 - ✔ `"decidedBy"` is the Claude model, or `rules (no AI)` in the test mode.
 - ✔ `"agentRunning"` is `false` when the agent isn't running.
+- `fills` may already list older decisions; a flagged fill goes straight there.
 
-**Test 53: Today's sales went up**
+**Test 53: Save it now, and today's sales go up**
+- In a terminal in `C:\Flutter\petrolpump_flutter\backend`: `.\.venv\Scripts\python.exe -m app.save_waiting_sales <your stationId>`. It answers e.g. `Station 34: 1 sale(s) waiting, 25.40 L, Rs 1,270.00` and `saved to PostgreSQL: 1 as sales`. (Without this, the sale is saved with the station's 10th.)
+- Send **Test 52** again: `waitingSales` is `[]`, and `fills` starts with this fill, `"decision":"saved"` and its `"saleId"`.
 - `GET {{baseUrl}}/stations/{{stationId}}/sales?period=today`, **Auth:** token
 - **Expect:** `200 OK`. Compare with **Test 8**: that product's litres went up by 25.4 and its revenue by Rs 1,270.
 
@@ -888,7 +892,7 @@ Your own Gmail account is not touched. Reloading changes the ids, so repeat Test
 | `429` on Test 36, 37, 45 or 46 | 5 wrong station passwords (from the device or the app) locked that station's sign-in | Wait 15 minutes |
 | `401` on Tests 47–50 | The `stationToken` variable is empty or old | Run Test 46 again and save its token into `stationToken` |
 | `401` on Test 51, 54 or 55 | The device was signed out in Test 43 | Run Test 37 again and save its token into `deviceToken` |
-| `"fills": []` on Test 52 | The agent isn't running, or hasn't decided yet | Start `start_agent.bat` (or run the `--no-ai --once` command), wait a few seconds, and send Test 52 again |
+| Test 51's fill in neither `"fills"` nor `"waitingSales"` on Test 52 | The agent isn't running, or hasn't decided yet | Start `start_agent.bat` (or run the `--no-ai --once` command), wait a few seconds, and send Test 52 again |
 | The agent's window says it *needs an Anthropic API key* | `ANTHROPIC_API_KEY` isn't in `.env` | Add your key to `.env` and start the agent again, or use the test mode: `.\.venv\Scripts\python.exe -m agent --no-ai --once` |
 | `"decision": "flagged"` on Test 52 | Claude found something odd about the fill; `"reason"` says what | Nothing is wrong: checking fills is the agent's job. An ordinary fill like 25.4 L is saved |
 | `422` on Test 58, or `401` *Wrong code* on Test 60 or 61 with the app's code | The code changed while you typed, or the phone's clock is off | Type the newest code; set the phone's time to automatic |

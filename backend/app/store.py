@@ -11,10 +11,11 @@ calculation and become JSON numbers only at the end (_num).
 """
 from __future__ import annotations
 
+import contextlib
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, AsyncIterator
 
 import asyncpg
 
@@ -86,11 +87,26 @@ _LOCAL = "(${n}::timestamptz AT TIME ZONE current_setting('TimeZone'))"
 
 class NotEnoughFuel(Exception):
     """A fill bigger than what its tank holds: saving it would take the
-    tank below empty."""
+    tank below empty. in_tank is what is left for this fill; waiting is the
+    litres held back for the station's sales waiting to be saved
+    (app/waiting_sales.py), already taken out of in_tank."""
 
-    def __init__(self, in_tank: Decimal):
+    def __init__(self, in_tank: Decimal, waiting: Decimal = Decimal("0")):
         super().__init__(f"the tank holds only {in_tank} L")
         self.in_tank = in_tank
+        self.waiting = waiting
+
+    def refusal(self, litres: Decimal) -> str:
+        """The message for the agent (Claude), with what it should do instead."""
+        if self.waiting:
+            return (f"Not saved: the tank has only {self.in_tank} L left for it ({self.waiting} L are held for "
+                    f"sales waiting to be saved), less than this {litres} L fill. Flag the fill instead.")
+        return f"Not saved: the tank holds only {self.in_tank} L, less than this {litres} L fill. Flag the fill instead."
+
+
+# pg_advisory_lock(STATION_LOCKS, <station id>): the lock store.station_lock
+# takes. The first number keeps these apart from any other advisory lock.
+STATION_LOCKS = 7301
 
 
 def _num(value: Decimal | int | float | None) -> float | None:
@@ -114,8 +130,42 @@ def _json(value: dict[str, Any] | None) -> str | None:
 
 
 class Store:
-    def __init__(self, pool: asyncpg.Pool):
+    def __init__(self, pool: asyncpg.Pool | asyncpg.Connection):
+        # Usually the pool. Inside station_lock it is the one connection that
+        # holds the lock, so everything done under the lock uses it too.
         self._pool = pool
+
+    @contextlib.asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[asyncpg.Connection]:
+        if isinstance(self._pool, asyncpg.Pool):
+            async with self._pool.acquire() as con, con.transaction():
+                yield con
+        else:
+            async with self._pool.transaction():
+                yield self._pool
+
+    @contextlib.asynccontextmanager
+    async def station_lock(self, station_id: int) -> AsyncIterator[Store]:
+        """Holds the station's lock (a PostgreSQL advisory lock) and yields a
+        Store on the connection that holds it. Only one holder at a time, in
+        any process: the API server and the Python agent can't both add to,
+        flag or save a station's waiting sales at once (app/waiting_sales.py).
+        The lock is a session lock, so it outlasts a transaction committed
+        under it; it ends with the block, or when the connection closes."""
+        con: asyncpg.Connection = await self._pool.acquire()
+        try:
+            await con.execute("SELECT pg_advisory_lock($1::int4, $2::int4)", STATION_LOCKS, station_id)
+        except BaseException:
+            await self._pool.release(con)
+            raise
+        try:
+            yield Store(con)
+        finally:
+            try:
+                await con.execute("SELECT pg_advisory_unlock($1::int4, $2::int4)", STATION_LOCKS, station_id)
+            except Exception:  # noqa: BLE001 - closing the connection is what releases the lock then
+                con.terminate()
+            await self._pool.release(con)
 
     async def ping(self) -> None:
         await self._pool.fetchval("SELECT 1")
@@ -339,6 +389,47 @@ class Store:
             await self._audit(con, user_id=owner_id, action="UPDATE", table="stations", record_id=station_id,
                               new={k: v for k, v in (("name", name), ("address", location)) if v is not None})
         return await self.station(owner_id, station_id)
+
+    async def set_station_status(self, *, owner_id: int, station_id: int, status: str) -> dict[str, Any] | None:
+        """Suspends a station the owner has sold ("suspended"), or makes a
+        suspended one active again ("active"). None when the station isn't
+        the owner's. A station still being set up (pending) can't be either,
+        and the owner's last station that isn't suspended can't be
+        suspended, since the app needs one to show. The owner's stations are
+        locked while this is checked, so two suspensions at the same moment
+        can't both pass that check. Setting the status it already has
+        changes nothing."""
+        async with self._pool.acquire() as con, con.transaction():
+            rows = await con.fetch(
+                "SELECT id, status FROM stations WHERE owner_id = $1 ORDER BY id FOR UPDATE", owner_id
+            )
+            current = next((r["status"] for r in rows if r["id"] == station_id), None)
+            if current is None:
+                return None
+            if current != status:
+                if current == "pending":
+                    raise ApiError(422, "This station isn't set up yet, so it can't be suspended or made active.")
+                if status == "suspended" and sum(r["status"] != "suspended" for r in rows) <= 1:
+                    raise ApiError(422, "You can't suspend all your stations. Keep at least one active.")
+                await con.execute("UPDATE stations SET status = $1 WHERE id = $2", status, station_id)
+                await self._audit(con, user_id=owner_id, action="UPDATE", table="stations", record_id=station_id,
+                                  old={"status": current}, new={"status": status})
+        return await self.station(owner_id, station_id)
+
+    async def station_suspended(self, station_id: int) -> bool:
+        return await self._pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM stations WHERE id = $1 AND status = 'suspended')", station_id
+        )
+
+    async def nozzle_station_suspended(self, nozzle_id: int) -> bool:
+        """Whether the nozzle is on a suspended station's pumps."""
+        return await self._pool.fetchval(
+            """SELECT EXISTS (SELECT 1 FROM nozzles n
+                              JOIN pumps p ON p.pump_id = n.pump_id
+                              JOIN stations st ON st.id = p.station_id
+                              WHERE n.nozzle_id = $1 AND st.status = 'suspended')""",
+            nozzle_id,
+        )
 
     # ---- Station devices ----------------------------------------------------
 
@@ -624,6 +715,12 @@ class Store:
     async def fill_decided(self, stream_id: str) -> bool:
         return await self._pool.fetchval("SELECT EXISTS (SELECT 1 FROM pump_fills WHERE stream_id = $1)", stream_id)
 
+    async def decided_fills(self, stream_ids: list[str]) -> set[str]:
+        """Which of these fills already have a decision in pump_fills."""
+        rows = await self._pool.fetch(
+            "SELECT stream_id FROM pump_fills WHERE stream_id = ANY($1::varchar[])", stream_ids)
+        return {r["stream_id"] for r in rows}
+
     async def fill_context(self, nozzle_id: int, ended_at: datetime) -> dict[str, Any] | None:
         """What the agent can look up about a fill's nozzle: its station,
         pump and nozzle numbers, the product its tank holds, that product's
@@ -654,69 +751,80 @@ class Store:
         )
         return [{"litres": r["liters"], "at": r["sale_time"]} for r in rows]
 
-    async def save_fill_as_sale(
-        self, *, stream_id: str, nozzle_id: int, litres: Decimal, ended_at: datetime, reason: str, model: str
-    ) -> dict[str, Any] | None:
-        """Saves a fill the agent judged a real sale, in one transaction:
-        the sale (litres x the price in effect when the fill ended), its payment (Cash:
-        the pump can't know how the customer paid), the stock-ledger entry,
-        the lower tank level, and the agent's decision.
+    async def save_waiting_sales(self, sales: list[Any]) -> list[dict[str, Any]]:
+        """Saves a station's batch of waiting sales (app/waiting_sales.py:
+        WaitingSale, oldest first) in one transaction: for each, the sale at
+        the price and amount worked out when it was accepted, its payment
+        (Cash: the pump can't know how the customer paid), the stock-ledger
+        entry, the lower tank level, and the agent's decision (pump_fills),
+        at the times the fill ended and was decided.
 
-        The tank row is locked first, so two fills saved at once can't both
-        take its last litres. Raises NotEnoughFuel when the tank holds less
-        than the fill, and LookupError when the nozzle no longer exists.
-        Returns None, writing nothing, when the fill was already decided."""
-        async with self._pool.acquire() as con, con.transaction():
-            tank = await con.fetchrow(
-                """SELECT t.tank_id, t.current_volume FROM nozzles n JOIN tanks t ON t.tank_id = n.tank_id
-                   WHERE n.nozzle_id = $1 FOR UPDATE OF t""",
-                nozzle_id,
-            )
-            if tank is None:
-                raise LookupError(f"nozzle {nozzle_id} no longer exists")
-            if await con.fetchval("SELECT EXISTS (SELECT 1 FROM pump_fills WHERE stream_id = $1)", stream_id):
-                return None
-            if litres > tank["current_volume"]:
-                raise NotEnoughFuel(tank["current_volume"])
-            ctx = await con.fetchrow(
-                f"""SELECT p.station_id, fp.name AS product, {_PRICE_AT.format(at='local.at')} AS price,
-                           local.at AS ended_local
-                    FROM nozzles n
-                    JOIN pumps p ON p.pump_id = n.pump_id
-                    JOIN tanks t ON t.tank_id = n.tank_id
-                    JOIN fuel_products fp ON fp.product_id = t.product_id
-                    CROSS JOIN (SELECT {_LOCAL.format(n=2)} AS at) AS local
-                    WHERE n.nozzle_id = $1""",
-                nozzle_id, ended_at,
-            )
-            total = calc.sale_total(litres, ctx["price"])
-            sale_id = await con.fetchval(
-                """INSERT INTO sales (station_id, nozzle_id, liters, unit_price, total_amount, sale_time)
-                   VALUES ($1, $2, $3, $4, $5, $6)
-                   RETURNING sale_id""",
-                ctx["station_id"], nozzle_id, litres, ctx["price"], total, ctx["ended_local"],
-            )
-            await con.execute(
-                "INSERT INTO payments (sale_id, payment_method, amount, paid_at) VALUES ($1, 'Cash', $2, $3)",
-                sale_id, total, ctx["ended_local"],
-            )
-            await con.execute(
-                """INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id, recorded_at)
-                   VALUES ($1, $2, 'sale', $3, $4)""",
-                tank["tank_id"], -litres, sale_id, ctx["ended_local"],
-            )
-            await con.execute(
-                "UPDATE tanks SET current_volume = current_volume - $1 WHERE tank_id = $2", litres, tank["tank_id"],
-            )
-            await con.execute(
-                """INSERT INTO pump_fills (stream_id, station_id, nozzle_id, liters, ended_at, product,
-                                           decision, reason, sale_id, model)
-                   VALUES ($1, $2, $3, $4, $5, $6, 'saved', $7, $8, $9)""",
-                stream_id, ctx["station_id"], nozzle_id, litres, ctx["ended_local"], ctx["product"],
-                reason, sale_id, model,
-            )
-            return {"saleId": sale_id, "stationId": ctx["station_id"], "product": ctx["product"],
-                    "litres": litres, "unitPrice": ctx["price"], "total": total}
+        Each tank row is locked before its fuel is taken, so nothing else can
+        take its last litres meanwhile. One result per sale, in order:
+        "saved" (with its saleId), "flagged" (the tank no longer held the
+        fill, so it is recorded as a flagged fill instead), "already" (it
+        already had a decision) or "gone" (its nozzle was removed)."""
+        results: list[dict[str, Any]] = []
+        async with self._transaction() as con:
+            done = {r["stream_id"] for r in await con.fetch(
+                "SELECT stream_id FROM pump_fills WHERE stream_id = ANY($1::varchar[])", [s.stream_id for s in sales])}
+            for s in sales:
+                result: dict[str, Any] = {"fillId": s.stream_id, "decision": "already", "saleId": None,
+                                          "litres": s.litres, "total": None}
+                results.append(result)
+                if s.stream_id in done:
+                    continue
+                tank = await con.fetchrow(
+                    """SELECT t.tank_id, t.current_volume, p.station_id
+                       FROM nozzles n JOIN tanks t ON t.tank_id = n.tank_id JOIN pumps p ON p.pump_id = n.pump_id
+                       WHERE n.nozzle_id = $1 FOR UPDATE OF t""",
+                    s.nozzle_id,
+                )
+                if tank is None:
+                    result["decision"] = "gone"
+                    continue
+                ended, decided = _LOCAL.format(n=1), _LOCAL.format(n=2)
+                if s.litres > tank["current_volume"]:
+                    reason = (f"Accepted as a sale, but when the station's batch was saved its tank held only "
+                              f"{tank['current_volume']} L, less than this {s.litres} L fill; please check it.")
+                    await con.execute(
+                        f"""INSERT INTO pump_fills (stream_id, station_id, nozzle_id, liters, ended_at, product,
+                                                    decision, reason, model, decided_at)
+                            VALUES ($3, $4, $5, $6, {ended}, $7, 'flagged', $8, $9, {decided})""",
+                        s.ended_at, s.decided_at, s.stream_id, tank["station_id"], s.nozzle_id, s.litres,
+                        s.product, reason[:500], s.model,
+                    )
+                    result["decision"] = "flagged"
+                    continue
+                sale_id = await con.fetchval(
+                    f"""INSERT INTO sales (station_id, nozzle_id, liters, unit_price, total_amount, sale_time)
+                        VALUES ($2, $3, $4, $5, $6, {ended})
+                        RETURNING sale_id""",
+                    s.ended_at, tank["station_id"], s.nozzle_id, s.litres, s.unit_price, s.total,
+                )
+                await con.execute(
+                    f"""INSERT INTO payments (sale_id, payment_method, amount, paid_at)
+                        VALUES ($2, 'Cash', $3, {ended})""",
+                    s.ended_at, sale_id, s.total,
+                )
+                await con.execute(
+                    f"""INSERT INTO stock_ledger (tank_id, change_liters, reference_type, reference_id, recorded_at)
+                        VALUES ($2, $3, 'sale', $4, {ended})""",
+                    s.ended_at, tank["tank_id"], -s.litres, sale_id,
+                )
+                await con.execute(
+                    "UPDATE tanks SET current_volume = current_volume - $1 WHERE tank_id = $2",
+                    s.litres, tank["tank_id"],
+                )
+                await con.execute(
+                    f"""INSERT INTO pump_fills (stream_id, station_id, nozzle_id, liters, ended_at, product,
+                                                decision, reason, sale_id, model, decided_at)
+                        VALUES ($3, $4, $5, $6, {ended}, $7, 'saved', $8, $9, $10, {decided})""",
+                    s.ended_at, s.decided_at, s.stream_id, tank["station_id"], s.nozzle_id, s.litres,
+                    s.product, s.reason, sale_id, s.model,
+                )
+                result.update(decision="saved", saleId=sale_id, total=s.total)
+        return results
 
     async def flag_fill(
         self, *, stream_id: str, nozzle_id: int, litres: Decimal, ended_at: datetime, reason: str, model: str
@@ -839,6 +947,69 @@ class Store:
                               new={"station_id": station_id, "nozzle_id": nozzle_id, "fuel_type": fuel_type,
                                    "liters": litres, "amount": amount, "vehicle_type": vehicle, "status": status})
             return _log_json(row)
+
+    # ---- Sales forecast (app/forecast.py) -----------------------------------
+
+    async def daily_sales(self, *, since: date, before: date,
+                          station_id: int | None = None) -> list[tuple[int, str, date, Decimal]]:
+        """Completed sales' litres per station, grade and station-local day,
+        from [since] up to (not including) [before]; one station's or every
+        station's. Days without sales have no row."""
+        rows = await self._pool.fetch(
+            """SELECT s.station_id, fp.name AS product, s.sale_time::date AS day, SUM(s.liters) AS litres
+               FROM sales s
+               JOIN nozzles n ON n.nozzle_id = s.nozzle_id
+               JOIN tanks t ON t.tank_id = n.tank_id
+               JOIN fuel_products fp ON fp.product_id = t.product_id
+               WHERE s.status = 'completed' AND s.sale_time >= $1::date AND s.sale_time < $2::date
+                 AND ($3::int IS NULL OR s.station_id = $3::int)
+               GROUP BY 1, 2, 3""",
+            since, before, station_id,
+        )
+        return [(r["station_id"], r["product"], r["day"], r["litres"]) for r in rows]
+
+    async def latest_forecast_model(self) -> dict[str, Any] | None:
+        """The newest trained network (forecast_models), or None: none yet,
+        or the table isn't there (migration 010 not applied)."""
+        try:
+            row = await self._pool.fetchrow(
+                "SELECT * FROM forecast_models ORDER BY trained_for DESC, model_id DESC LIMIT 1")
+        except asyncpg.UndefinedTableError:
+            return None
+        return None if row is None else dict(row)
+
+    async def newest_forecast_model_id(self) -> int | None:
+        """The id of the network latest_forecast_model would return, without
+        its weights (None: none yet, or no table), so the server can tell
+        that its own has been replaced or deleted."""
+        try:
+            return await self._pool.fetchval(
+                "SELECT model_id FROM forecast_models ORDER BY trained_for DESC, model_id DESC LIMIT 1")
+        except asyncpg.UndefinedTableError:
+            return None
+
+    async def save_forecast_model(self, columns: dict[str, Any]) -> tuple[int | None, datetime | None]:
+        """Saves a trained network and keeps only the newest
+        forecast.KEEP_MODELS. (None, None) when the table isn't there."""
+        from .forecast import KEEP_MODELS
+
+        names = list(columns)
+        values = ", ".join(f"${i}{'::jsonb' if name == 'weights' else ''}" for i, name in enumerate(names, 1))
+        try:
+            async with self._transaction() as con:
+                row = await con.fetchrow(
+                    f"INSERT INTO forecast_models ({', '.join(names)}) VALUES ({values}) "
+                    "RETURNING model_id, trained_at",
+                    *columns.values(),
+                )
+                await con.execute(
+                    """DELETE FROM forecast_models WHERE model_id NOT IN
+                           (SELECT model_id FROM forecast_models ORDER BY model_id DESC LIMIT $1)""",
+                    KEEP_MODELS,
+                )
+        except asyncpg.UndefinedTableError:
+            return None, None
+        return row["model_id"], row["trained_at"]
 
     async def _station_json(self, row: asyncpg.Record) -> dict[str, Any]:
         return {

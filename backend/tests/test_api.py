@@ -7,7 +7,10 @@ real database by audit/audit.py.
 """
 from __future__ import annotations
 
+import contextlib
+import json
 from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -67,6 +70,28 @@ class FakeRedis:
     async def hgetall(self, key):
         value = self.data.get(key)
         return dict(value) if isinstance(value, dict) else {}
+
+    async def hdel(self, key, *fields):
+        value = self.data.get(key)
+        if not isinstance(value, dict):
+            return 0
+        removed = sum(value.pop(f, None) is not None for f in fields)
+        if not value:  # an empty hash disappears, as in Redis
+            del self.data[key]
+        return removed
+
+    async def hexists(self, key, field):
+        value = self.data.get(key)
+        return isinstance(value, dict) and field in value
+
+    async def hkeys(self, key):
+        value = self.data.get(key)
+        return list(value) if isinstance(value, dict) else []
+
+    async def scan_iter(self, match):
+        for key in list(self.data):
+            if key.startswith(match.rstrip("*")):
+                yield key
 
     async def sadd(self, key, *members):
         self.data.setdefault(key, set()).update(members)
@@ -171,6 +196,7 @@ class FakeStore:
         self.nozzle = {"id": "1000", "pumpNumber": 1, "nozzleNumber": 1, "fuelName": "Petrol", "litres": 12.0,
                        "flowRate": 0.0, "lastUpdated": "2026-01-01T00:00:00.000000Z", "status": "idle"}
         self.device_passwords = {10: "station-pass-10", 20: "station-pass-20"}
+        self.statuses = {10: "active", 12: "active", 20: "active"}
         self.last: dict[str, object] = {}
         self.decided: dict[str, dict] = {}  # the AI agent's decisions, by queue entry id
         self.fill_sales: list[dict] = []
@@ -232,9 +258,9 @@ class FakeStore:
             raise self.stations_error
         if owner_id != 1:
             return []
-        return [{"id": "10", "name": "Main", "location": "", "status": "active",
+        return [{"id": "10", "name": "Main", "location": "", "status": self.statuses[10],
                  "tanks": [dict(self.tank)], "nozzles": [dict(self.nozzle)]},
-                {"id": "12", "name": "Second", "location": "", "status": "active",
+                {"id": "12", "name": "Second", "location": "", "status": self.statuses[12],
                  "tanks": [dict(self.second_tank)], "nozzles": [{**self.nozzle, "id": "1200"}]}]
 
     async def create_station(self, *, owner_id, name, location, nozzle_counts, capacities):
@@ -245,8 +271,29 @@ class FakeStore:
     async def update_station(self, *, owner_id, station_id, name, location):
         if (owner_id, station_id) != (1, 10):
             return None
-        return {"id": "10", "name": name or "Main", "location": location or "", "status": "active",
+        return {"id": "10", "name": name or "Main", "location": location or "", "status": self.statuses[10],
                 "tanks": [], "nozzles": []}
+
+    async def set_station_status(self, *, owner_id, station_id, status):
+        # The same rules the real store checks under its row locks.
+        mine = {1: (10, 12), 2: (20,)}.get(owner_id, ())
+        if station_id not in mine:
+            return None
+        current = self.statuses[station_id]
+        if current != status:
+            if current == "pending":
+                raise ApiError(422, "This station isn't set up yet, so it can't be suspended or made active.")
+            if status == "suspended" and sum(self.statuses[s] != "suspended" for s in mine) <= 1:
+                raise ApiError(422, "You can't suspend all your stations. Keep at least one active.")
+            self.statuses[station_id] = status
+        return {"id": str(station_id), "name": "Main", "location": "", "status": status, "tanks": [], "nozzles": []}
+
+    async def station_suspended(self, station_id):
+        return self.statuses.get(station_id) == "suspended"
+
+    async def nozzle_station_suspended(self, nozzle_id):
+        station = {1000: 10, 1200: 12, 2000: 20}.get(nozzle_id)
+        return station is not None and self.statuses[station] == "suspended"
 
     async def sales(self, station_id, period):
         self.calls["sales"] += 1
@@ -318,21 +365,30 @@ class FakeStore:
         return [{"litres": Decimal("20.00"), "at": _dt(2026, 11, 22, 12, 0)},
                 {"litres": Decimal("30.00"), "at": _dt(2026, 11, 22, 11, 0)}]
 
-    async def save_fill_as_sale(self, *, stream_id, nozzle_id, litres, ended_at, reason, model):
-        from app.store import NotEnoughFuel
-        if nozzle_id != 1000:
-            raise LookupError("gone")
-        if stream_id in self.decided:
-            return None
-        in_tank = Decimal(str(self.tank["currentVolume"]))
-        if litres > in_tank:
-            raise NotEnoughFuel(in_tank)
-        self.tank["currentVolume"] = float(in_tank - litres)
-        sale = {"saleId": 900 + len(self.fill_sales), "stationId": 10, "product": "Petrol", "litres": litres,
-                "unitPrice": Decimal("50.00"), "total": (litres * 50).quantize(Decimal("0.01"))}
-        self.fill_sales.append(sale)
-        self.decided[stream_id] = {"decision": "saved", "reason": reason, "model": model, "litres": litres}
-        return sale
+    @contextlib.asynccontextmanager
+    async def station_lock(self, station_id):
+        self.calls["station_lock"] += 1
+        yield self
+
+    async def decided_fills(self, stream_ids):
+        return {i for i in stream_ids if i in self.decided}
+
+    async def save_waiting_sales(self, sales):
+        # A station's 10 accepted sales, saved together (app/waiting_sales.py).
+        results = []
+        for s in sales:
+            result = {"fillId": s.stream_id, "decision": "already", "saleId": None, "litres": s.litres, "total": None}
+            results.append(result)
+            if s.stream_id in self.decided:
+                continue
+            self.tank["currentVolume"] = float(Decimal(str(self.tank["currentVolume"])) - s.litres)
+            sale = {"saleId": 900 + len(self.fill_sales), "litres": s.litres, "unitPrice": s.unit_price,
+                    "total": s.total}
+            self.fill_sales.append(sale)
+            self.decided[s.stream_id] = {"decision": "saved", "reason": s.reason, "model": s.model,
+                                         "litres": s.litres}
+            result.update(decision="saved", saleId=sale["saleId"], total=s.total)
+        return results
 
     async def flag_fill(self, *, stream_id, nozzle_id, litres, ended_at, reason, model):
         if stream_id in self.decided or nozzle_id != 1000:
@@ -384,6 +440,36 @@ class FakeStore:
                  "loggedAt": "2026-11-29T05:00:00.000000Z", "nozzleId": str(nozzle_id), "plateNumber": plate_number}
         self.logs.append((station_id, entry))
         return entry
+
+    # The sales forecast (app/forecast.py). "Today" is Sunday 27 Dec 2026. Station 10's
+    # Petrol sold 100 L a day for the last 120 days (150 L on Saturdays) and 40 L so far today.
+    FORECAST_TODAY = date(2026, 12, 27)
+    forecast_history = True
+    forecast_models: list[dict] = []
+
+    async def local_now(self):
+        return datetime(2026, 12, 27, 15, 0)
+
+    async def daily_sales(self, *, since, before, station_id=None):
+        self.calls["daily_sales"] += 1
+        if not self.forecast_history:
+            return []
+        days = [(self.FORECAST_TODAY - timedelta(days=k), Decimal("150" if k % 7 == 1 else "100")) for k in range(1, 121)]
+        days.append((self.FORECAST_TODAY, Decimal("40")))
+        return [(10, "Petrol", day, litres) for day, litres in days
+                if since <= day < before and station_id in (None, 10)]
+
+    async def latest_forecast_model(self):
+        return self.forecast_models[-1] if self.forecast_models else None
+
+    async def newest_forecast_model_id(self):
+        return self.forecast_models[-1]["model_id"] if self.forecast_models else None
+
+    async def save_forecast_model(self, columns):
+        row = {**columns, "model_id": len(self.forecast_models) + 1,
+               "trained_at": datetime(2026, 12, 27, 9, 0, tzinfo=timezone.utc)}
+        self.forecast_models = [*self.forecast_models, row]
+        return row["model_id"], row["trained_at"]
 
 
 
@@ -766,6 +852,17 @@ def test_the_owner_sees_the_agents_decisions(api):
     assert r.status_code == 200
     assert r.json()["agentRunning"] is False
     assert [f["decision"] for f in r.json()["fills"]] == ["saved"]
+    assert (r.json()["waitingSales"], r.json()["batchSize"]) == ([], 10)
+    # A sale the agent accepted, waiting in Redis for the station's 10th.
+    from datetime import datetime, timezone
+    from app.waiting_sales import WaitingSales
+    asyncio_run(WaitingSales(api.store, api.redis).save_fill_as_sale(
+        stream_id="5-0", nozzle_id=1000, litres=Decimal("25.40"), ended_at=datetime(2026, 11, 22, 8, 15, tzinfo=timezone.utc),
+        reason="Petrol: an ordinary car fill.", model="claude-opus-5-5"))
+    [sale] = api.client.get("/stations/10/fills", headers=AUTH).json()["waitingSales"]
+    assert sale["fillId"] == "5-0" and sale["amount"] == 1270.0 and sale["endedAt"] == "2026-11-22T08:15:00.000000Z"
+    assert sale["pricePerLitre"] == 50.0 and sale["decidedBy"] == "claude-opus-5-5"
+    assert api.client.get("/stations/12/fills", headers=AUTH).json()["waitingSales"] == []
     api.redis.data["sales-agent:alive"] = "2026-01-01T00:00:00+00:00"
     assert api.client.get("/stations/10/fills", headers=AUTH).json()["agentRunning"] is True
     assert _error(api.client.get("/stations/20/fills", headers=AUTH)) == (404, "Station not found.")
@@ -855,6 +952,10 @@ def test_a_fill_that_keeps_failing_is_flagged_after_five_tries(agent):
     assert agent.redis._group("pump-fills")["pending"] == {}
 
 
+def _save(api, fill_id, reason="Petrol: ordinary."):
+    return api.client.post(f"/agent/fills/{fill_id}/save", headers=AGENT, json={"reason": reason})
+
+
 def test_save_uses_the_queued_litres_not_the_request(agent):
     fill_id = _queue_fill(agent, litres=25.4)
     _claim(agent)
@@ -863,15 +964,59 @@ def test_save_uses_the_queued_litres_not_the_request(agent):
                           json={"reason": "Petrol: an ordinary car fill.", "model": "n8n claude-opus-5-5",
                                 "litres": 9999, "nozzleId": "2000", "total": 1})
     assert r.status_code == 200
-    assert r.json() == {"saved": True, "saleId": "900", "product": "Petrol", "litres": 25.4, "pricePerLitre": 50.0,
-                        "total": 1270.0}
-    assert agent.store.decided[fill_id] == {"decision": "saved", "reason": "Petrol: an ordinary car fill.",
-                                            "model": "n8n claude-opus-5-5", "litres": Decimal("25.40")}
-    assert "sales:v2:10:today" not in agent.redis.data  # the Dashboard shows the sale at once
+    assert r.json() == {"accepted": True, "product": "Petrol", "litres": 25.4, "pricePerLitre": 50.0,
+                        "total": 1270.0, "salesWaiting": 1, "batchSize": 10, "salesSavedNow": 0}
+    # It waits in Redis with the station's other sales, until there are 10.
+    sale = json.loads(agent.redis.data["sales-waiting:10"][fill_id])
+    assert (sale["nozzleId"], sale["tankId"], sale["litres"], sale["unitPrice"], sale["total"]) == \
+           (1000, 100, "25.40", "50.00", "1270.00")
+    assert (sale["reason"], sale["model"]) == ("Petrol: an ordinary car fill.", "n8n claude-opus-5-5")
+    assert agent.redis.data["sales-waiting-fills"] == {fill_id: "10"}
+    assert agent.store.decided == {} and agent.store.fill_sales == []  # not in PostgreSQL yet
+    assert agent.redis.data["sales:v2:10:today"] == "[]"  # the reports haven't changed: cache kept
     assert agent.redis._group("pump-fills")["pending"] == {}  # acknowledged
-    again = agent.client.post(f"/agent/fills/{fill_id}/save", headers=AGENT, json={"reason": "again"})
-    assert _error(again) == (409, "This fill was already decided.")
-    assert len(agent.store.fill_sales) == 1
+    assert _error(_save(agent, fill_id, "again")) == (409, "This fill was already decided.")
+    flag = agent.client.post(f"/agent/fills/{fill_id}/flag", headers=AGENT, json={"reason": "odd after all"})
+    assert _error(flag) == (409, "This fill was already decided.")
+    assert list(agent.redis.data["sales-waiting:10"]) == [fill_id] and agent.store.decided == {}
+
+
+def test_the_tenth_sale_saves_the_stations_ten_to_postgresql(agent):
+    agent.redis.data["sales:v2:10:today"] = "[]"
+    for n in range(1, 11):
+        fill_id = _queue_fill(agent, litres=20)
+        _claim(agent)
+        body = _save(agent, fill_id).json()
+        if n < 10:
+            assert (body["salesWaiting"], body["salesSavedNow"]) == (n, 0)
+            assert agent.store.fill_sales == []
+    assert (body["salesWaiting"], body["batchSize"], body["salesSavedNow"]) == (0, 10, 10)
+    assert [s["saleId"] for s in agent.store.fill_sales] == list(range(900, 910))
+    assert [s["total"] for s in agent.store.fill_sales] == [Decimal("1000.00")] * 10
+    assert agent.store.tank["currentVolume"] == 6800.0
+    assert agent.store.calls["station_lock"] == 10  # one station at a time
+    assert "sales-waiting:10" not in agent.redis.data and "sales-waiting-fills" not in agent.redis.data
+    assert "sales:v2:10:today" not in agent.redis.data  # the Dashboard shows them at once
+
+
+def test_the_sales_waiting_hold_their_fuel_back(agent):
+    agent.store.tank["currentVolume"] = 30.0
+    first, second = _queue_fill(agent, litres=25.4), _queue_fill(agent, litres=25.4)
+    assert _save(agent, first).status_code == 200
+    assert _error(_save(agent, second)) == (
+        409, "Not saved: the tank has only 4.60 L left for it (25.40 L are held for sales waiting to be saved), "
+             "less than this 25.40 L fill. Flag the fill instead.")
+    assert list(agent.redis.data["sales-waiting:10"]) == [first]
+
+
+def test_suspending_a_station_saves_its_waiting_sales(agent):
+    fills = [_queue_fill(agent, litres=10) for _ in range(3)]
+    for n, fill_id in enumerate(fills, 1):
+        assert _save(agent, fill_id).json()["salesWaiting"] == n
+    assert agent.store.fill_sales == []
+    assert _set_status(agent, 10, "suspended").status_code == 200  # no 10th sale will come
+    assert [agent.store.decided[f]["decision"] for f in fills] == ["saved"] * 3
+    assert len(agent.store.fill_sales) == 3 and "sales-waiting:10" not in agent.redis.data
 
 
 def test_a_fill_bigger_than_the_tank_is_refused_and_can_be_flagged(agent):
@@ -899,7 +1044,8 @@ def test_finish_flags_a_fill_claude_left_undecided(agent):
     assert agent.store.decided[undecided]["reason"] == "The AI agent ended without deciding; please check this fill."
     r = agent.client.post(f"/agent/fills/{decided}/finish", headers=AGENT)
     assert r.json() == {"finished": True, "flaggedNow": False}
-    assert agent.store.decided[decided]["decision"] == "saved"  # left as it was
+    assert decided in agent.redis.data["sales-waiting:10"]  # left as it was: a sale waiting for the 10th
+    assert decided not in agent.store.decided
     assert agent.redis._group("pump-fills")["pending"] == {}
 
 
@@ -1261,12 +1407,98 @@ def test_add_station(api):
 
 def test_edit_station(api):
     assert _error(api.client.patch("/stations/10", json={}, headers=AUTH)) == (
-        422, 'Send a new "name" or "location".',
+        422, 'Send a new "name", "location" or "status".',
     )
     assert _error(api.client.patch("/stations/10", json={"name": " "}, headers=AUTH)) == (
         422, '"name" can\'t be empty.',
     )
     assert api.client.patch("/stations/10", json={"location": "GT Road"}, headers=AUTH).json()["location"] == "GT Road"
+
+
+# ---- Suspending a station (one its owner has sold) ---------------------------------------------
+
+def _set_status(api, station, status, headers=AUTH):
+    return api.client.patch(f"/stations/{station}", json={"status": status}, headers=headers)
+
+
+def test_the_owner_suspends_a_station_and_makes_it_active_again(api):
+    r = _set_status(api, 10, "suspended")
+    assert (r.status_code, r.json()["status"]) == (200, "suspended")
+    assert [s["status"] for s in api.client.get("/stations", headers=AUTH).json()] == ["suspended", "active"]
+    assert _set_status(api, 10, "suspended").status_code == 200  # already suspended: no change, no error
+    r = _set_status(api, 10, "active")
+    assert (r.status_code, r.json()["status"]) == (200, "active")
+    assert api.store.statuses[10] == "active"
+
+
+@pytest.mark.parametrize(("station", "status", "expected"), [
+    (10, "sold", (422, '"status" must be active or suspended.')),
+    (10, "pending", (422, '"status" must be active or suspended.')),
+    (20, "suspended", (404, "Station not found.")),  # another owner's
+    ("abc", "suspended", (404, "Not found.")),
+])
+def test_suspending_refuses_what_doesnt_fit(api, station, status, expected):
+    assert _error(_set_status(api, station, status)) == expected
+    assert api.store.statuses == {10: "active", 12: "active", 20: "active"}
+
+
+def test_the_last_station_that_isnt_suspended_stays_active(api):
+    assert _set_status(api, 10, "suspended").status_code == 200
+    assert _error(_set_status(api, 12, "suspended")) == (
+        422, "You can't suspend all your stations. Keep at least one active.",
+    )
+    assert api.store.statuses[12] == "active"
+
+
+def test_a_station_still_being_set_up_cant_be_suspended(api):
+    api.store.statuses[12] = "pending"
+    assert _error(_set_status(api, 12, "suspended")) == (
+        422, "This station isn't set up yet, so it can't be suspended or made active.",
+    )
+    assert _error(_set_status(api, 12, "active"))[0] == 422
+    assert api.store.statuses[12] == "pending"
+
+
+def test_only_the_owner_suspends_a_station(api):
+    assert _error(_set_status(api, 10, "suspended", headers=_station(api))) == OWNER_ONLY
+    assert _error(_set_status(api, 10, "suspended", headers={})) == (401, "Please sign in.")
+    assert api.store.statuses[10] == "active"
+
+
+def test_suspending_signs_out_its_device_and_station_sign_ins_and_keeps_them_out(api):
+    device, station = _device(api), _station(api)
+    assert _set_status(api, 10, "suspended").status_code == 200
+    expired = (401, "Your session has expired. Please sign in again.")
+    assert _error(api.client.get("/device/nozzles", headers=device)) == expired
+    assert _error(api.client.get("/stations", headers=station)) == expired
+    # The right password is told why; a wrong one still learns nothing.
+    suspended = (403, "This station is suspended. Its owner can make it active again.")
+    assert _error(_device_login(api)) == suspended
+    assert _error(_station_login(api)) == suspended
+    assert _error(_device_login(api, password="wrong")) == (401, "Wrong station ID or password.")
+    assert api.client.get("/stations", headers=AUTH).status_code == 200  # the owner stays signed in
+    # Active again: both can sign in.
+    assert _set_status(api, 10, "active").status_code == 200
+    assert _device_login(api).status_code == 200
+    assert _station_login(api).status_code == 200
+
+
+def test_nothing_new_is_recorded_for_a_suspended_station_but_its_history_stays(api):
+    assert _set_status(api, 10, "suspended").status_code == 200
+    refused = (409, "This station is suspended. Make it active again to record anything for it.")
+    live = {"status": "dispensing", "litres": 3, "flowRate": 30}
+    assert _error(api.client.put("/tanks/100/threshold", json={"litres": 15000}, headers=AUTH)) == refused
+    assert _error(api.client.post("/stations/10/purchase-orders", json={"tankId": "100", "litres": 100},
+                                  headers=AUTH)) == refused
+    assert _error(api.client.post("/stations/10/vehicle-logs", json=LOG, headers=AUTH)) == refused
+    assert _error(api.client.put("/nozzles/1000/live", json=live, headers=AUTH)) == refused
+    assert _error(api.client.post("/nozzles/1000/fills", json={"litres": 25.4}, headers=AUTH)) == refused
+    assert api.store.logs == [] and "order" not in api.store.last and "nozzle-live:1000" not in api.redis.data
+    for path in ("/stations/10/tanks", "/stations/10/nozzles", "/stations/10/sales", "/stations/10/summary",
+                 "/stations/10/purchase-orders", "/stations/10/vehicle-logs"):
+        assert api.client.get(path, headers=AUTH).status_code == 200, path
+    # The owner's other station carries on as usual.
+    assert api.client.put("/tanks/101/threshold", json={"litres": 6000}, headers=AUTH).status_code == 200
 
 
 # ---- Errors -----------------------------------------------------------------------------------
@@ -1298,3 +1530,56 @@ def test_cors_preflight(api):
     })
     assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] in ("*", "http://localhost:5001")
+
+
+# ---- Sales forecast (app/forecast.py) ---------------------------------------------------------
+
+@pytest.fixture
+def fresh_forecasts():
+    """Each test starts with no network in memory."""
+    from app.forecast import ForecastService
+    before = app.state.forecasts
+    app.state.forecasts = ForecastService()
+    yield
+    app.state.forecasts = before
+
+
+def test_the_forecast_gives_seven_days_and_the_tank_outlook(api, fresh_forecasts):
+    r = api.client.get("/stations/10/forecast", headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["available"] is True and body["stationId"] == "10"
+    assert body["days"] == [f"2026-12-{d}" for d in range(27, 32)] + ["2027-01-01", "2027-01-02"]
+    (petrol,) = body["products"]
+    assert petrol["fuelName"] == "Petrol" and petrol["ready"] is True and petrol["reason"] is None
+    assert len(petrol["litres"]) == 7 and all(v >= 0 for v in petrol["litres"])
+    assert petrol["total"] == pytest.approx(sum(petrol["litres"]), abs=0.01)
+    # Tank 100 holds 7,000 L with an 18,000 L threshold: below it already.
+    assert body["tanks"] == [{"tankId": "100", "fuelName": "Petrol", "currentVolume": 7000.0, "threshold": 18000.0,
+                              "alreadyBelow": True, "belowThresholdOn": "2026-12-27", "known": True}]
+    model = body["model"]
+    assert (model["id"], model["window"], model["horizon"], model["hiddenNeurons"], model["parameters"]) == (
+        "1", 28, 7, 16, 695)
+    assert set(model["testError"]) == {"network", "lastWeek", "average"}
+    assert len(api.store.forecast_models) == 1
+    # The second request uses the day's network: no new training, no new row.
+    reads = api.store.calls["daily_sales"]
+    assert api.client.get("/stations/10/forecast", headers=AUTH).json()["products"] == body["products"]
+    assert len(api.store.forecast_models) == 1 and api.store.calls["daily_sales"] == reads + 1
+
+
+def test_the_forecast_is_only_for_the_callers_own_stations(api, fresh_forecasts):
+    assert _error(api.client.get("/stations/20/forecast", headers=AUTH)) == (404, "Station not found.")
+    assert _error(api.client.get("/stations/10/forecast")) == (401, "Please sign in.")
+    api.redis.data[keys.session_key("s" * 64)] = keys.session_value(1, 12)   # station 12's own sign-in
+    station = {"Authorization": f"Bearer {'s' * 64}"}
+    assert _error(api.client.get("/stations/10/forecast", headers=station)) == (404, "Station not found.")
+    assert api.client.get("/stations/12/forecast", headers=station).status_code == 200
+
+
+def test_without_enough_history_the_forecast_says_why(api, fresh_forecasts):
+    api.store.forecast_history = False
+    body = api.client.get("/stations/10/forecast", headers=AUTH).json()
+    assert body["available"] is False and body["stationId"] == "10"
+    assert body["reason"].startswith("Not enough sales history yet to train the forecast")
+    assert api.store.forecast_models == []

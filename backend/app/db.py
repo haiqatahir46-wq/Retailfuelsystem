@@ -35,26 +35,63 @@ REQUIRED_COLUMNS: dict[str, list[str]] = {
     "maintenance_tickets": ["id", "station_id", "reported_by", "issue_description", "status"],
     "pump_fills": ["fill_id", "stream_id", "station_id", "nozzle_id", "liters", "ended_at", "product",
                    "decision", "reason", "sale_id", "model", "decided_at"],
+    "forecast_models": ["model_id", "trained_at", "trained_for", "series_count", "train_samples", "epochs",
+                        "test_error_network", "weights"],
 }
 
 
-def _connect_kwargs(settings: Settings) -> dict:
-    return {
+class WrongTimeZone(Exception):
+    """The Supabase database's own time zone isn't TIME_ZONE (see connect)."""
+
+
+def _connect_kwargs(settings: Settings, application_name: str) -> dict:
+    kwargs = {
         "host": settings.db_host,
         "port": settings.db_port,
         "user": settings.db_user,
         "password": settings.db_password,
         "database": settings.db_name,
         "ssl": "require" if settings.db_ssl else "disable",
-        "server_settings": {"timezone": settings.time_zone, "application_name": "parco_fuel_backend"},
     }
+    if not settings.supabase:
+        # Sent when signing in, so they stay when a pooled connection is
+        # reset (asyncpg's RESET ALL keeps start-up values).
+        kwargs["server_settings"] = {"timezone": settings.time_zone, "application_name": application_name}
+    return kwargs
 
 
-async def create_pool(settings: Settings) -> asyncpg.Pool:
+async def check_time_zone(con: asyncpg.Connection, settings: Settings) -> None:
+    """Supabase's pooler isn't sent start-up settings, so there the time
+    zone is the database's own default, which python -m app.supabase sets
+    to TIME_ZONE. A wrong one would put sales on the wrong day, so a
+    connection with one is refused."""
+    zone = await con.fetchval("SELECT current_setting('TimeZone')")
+    if zone != settings.time_zone:
+        raise WrongTimeZone(
+            f"The Supabase database's time zone is {zone}, not {settings.time_zone}, so sales would land on the "
+            f"wrong day. Run: python -m app.supabase --fix")
+
+
+async def create_pool(settings: Settings, *, application_name: str = "parco_fuel_backend") -> asyncpg.Pool:
     """The API server's connection pool."""
-    return await asyncpg.create_pool(min_size=1, max_size=10, **_connect_kwargs(settings))
+    async def init(con: asyncpg.Connection) -> None:
+        await check_time_zone(con, settings)
+
+    return await asyncpg.create_pool(min_size=1, max_size=settings.db_pool_max,
+                                     init=init if settings.supabase else None,
+                                     **_connect_kwargs(settings, application_name))
 
 
-async def connect(settings: Settings) -> asyncpg.Connection:
-    """A single connection, for the command-line tools (check, migrate, audit)."""
-    return await asyncpg.connect(**_connect_kwargs(settings))
+async def connect(settings: Settings, *, application_name: str = "parco_fuel_backend",
+                  command_timeout: float | None = None, check_zone: bool = True) -> asyncpg.Connection:
+    """A single connection, for the command-line tools (check, migrate, audit).
+    check_zone=False skips the Supabase time zone check, for the tools that
+    set or report it."""
+    con = await asyncpg.connect(command_timeout=command_timeout, **_connect_kwargs(settings, application_name))
+    if settings.supabase and check_zone:
+        try:
+            await check_time_zone(con, settings)
+        except BaseException:
+            await con.close()
+            raise
+    return con

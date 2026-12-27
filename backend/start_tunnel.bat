@@ -32,6 +32,11 @@ echo.
 echo That is the address owners type into the app: on the login screen, tap "Server address".
 echo It changes each time this window starts. Keep this window open while owners use the app.
 echo.
+rem Some networks silently drop the large "post-quantum" TLS greeting that
+rem newer cloudflared sends, and the tunnel then never starts ("failed to
+rem request quick Tunnel ... Client.Timeout"). This uses the standard TLS 1.3
+rem key exchange instead (still fully encrypted), for this window only.
+set GODEBUG=tlsmlkem=0
 "%CF%" tunnel --no-autoupdate --url http://127.0.0.1:8080
 goto :end
 

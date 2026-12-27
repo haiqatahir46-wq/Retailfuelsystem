@@ -24,7 +24,9 @@ class SelectStationFlow extends StatelessWidget {
     final session = AppSessionScope.of(context);
     final ownerTools = !session.isStationSignIn;
     return SelectStationScreen(
-      stations: session.stations,
+      // A suspended station (one the owner sold) can't be opened; it's
+      // listed, with Reactivate, on the Add Station tab instead.
+      stations: [for (final s in session.stations) if (!s.isSuspended) s],
       selectedStationId: session.currentStationId ?? '',
       onBack: () => Navigator.of(context).pop(),
       onStationSelected: (id) {

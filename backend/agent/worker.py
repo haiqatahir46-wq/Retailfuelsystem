@@ -2,10 +2,11 @@
 
 The fills arrive through a Redis consumer group, so a fill the agent has
 read stays "pending" until it is acknowledged. The agent acknowledges a
-fill only after its decision is saved in PostgreSQL, and on every pass it
-first retries its own pending fills. A fill read just before a crash, a
-lost connection or a busy Claude is therefore never lost; pump_fills'
-unique stream id keeps it from being saved twice.
+fill only after its decision is kept (a flag in PostgreSQL, an accepted sale
+among its station's waiting sales in Redis, app/waiting_sales.py), and on
+every pass it first retries its own pending fills. A fill read just before
+a crash, a lost connection or a busy Claude is therefore never lost; each
+fill is decided once, so none is saved twice.
 """
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ from typing import Any, Awaitable, Callable
 from redis.exceptions import ResponseError
 
 from app import cache as keys
-from app import calculations as calc
 
 from .tools import AgentStopped, Decision, Fill, FillTools, TemporaryProblem, ToolRefused
 
@@ -105,9 +105,6 @@ class Agent:
             why = f" (it stopped with {tools.stop_reason})" if tools.stop_reason not in (None, "end_turn") else ""
             await tools.flag_without_ai(f"The AI agent ended without deciding{why}; please check this fill.")
         decision = tools.decision
-        if decision.kind == "saved":
-            await self.redis.delete(*[keys.sales_cache_key(decision.sale["stationId"], p)
-                                      for p in calc.SALES_PERIODS])
         await self._ack(stream_id)
         self._report(decision)
         return decision
@@ -115,8 +112,13 @@ class Agent:
     def _report(self, decision: Decision) -> None:
         if decision.kind == "saved":
             sale = decision.sale
-            self.out(f"  {decision.product} | {decision.reason} -> saved as sale {sale['saleId']}, "
-                     f"Rs {sale['total']:,.2f}")
+            if sale["saved"]:
+                saved = sum(r["decision"] == "saved" for r in sale["saved"])
+                where = f"the station's {len(sale['saved'])} waiting sales saved to the database ({saved} as sales)"
+            else:
+                where = f"waiting in Redis ({sale['waiting']} of {sale['batchSize']})"
+            self.out(f"  {decision.product} | {decision.reason} -> accepted as a sale, "
+                     f"Rs {sale['total']:,.2f}; {where}")
         elif decision.kind == "flagged":
             self.out(f"  {decision.product} | {decision.reason} -> flagged for the owner")
         else:

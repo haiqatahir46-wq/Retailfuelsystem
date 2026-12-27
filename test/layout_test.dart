@@ -3,9 +3,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petrolpump_flutter/navigation/login_flow.dart';
 import 'package:petrolpump_flutter/navigation/main_tabs_flow.dart';
-import 'package:petrolpump_flutter/screens/create_reorder_screen.dart';
 import 'package:petrolpump_flutter/screens/help_center_screen.dart';
 import 'package:petrolpump_flutter/screens/login_screen.dart';
+import 'package:petrolpump_flutter/screens/logs_screen.dart';
 import 'package:petrolpump_flutter/screens/server_address_dialog.dart';
 import 'package:petrolpump_flutter/screens/threshold_screen.dart';
 import 'package:petrolpump_flutter/screens/two_step_code_screen.dart';
@@ -64,7 +64,7 @@ Future<void> _visitEverything(WidgetTester tester) async {
   await tester.pumpAndSettle();
   expect(find.byType(Drawer), findsNothing);
 
-  for (final tab in ['Nozzles', 'Tanks', 'Stock', 'Logs']) {
+  for (final tab in ['Nozzles', 'Tanks', 'Stock', 'Add Station']) {
     await _goToTab(tester, tab);
     _expectNoOverflow(tester, tab);
   }
@@ -88,9 +88,9 @@ Future<void> _scrollThrough(WidgetTester tester, String where) async {
   }
 }
 
-/// Opens the drill-downs pushed from the tabs (Threshold, Create Reorder
-/// from it, and Help Center with every answer open), checking each for
-/// overflow.
+/// Opens the drill-downs pushed from the tabs (Threshold, the Create
+/// Reorder page from its Reorder button, and Help Center with every answer
+/// open), checking each for overflow.
 Future<void> _visitDrillDowns(WidgetTester tester) async {
   await _goToTab(tester, 'Stock');
   await tester.tap(find.text('Set Threshold').first);
@@ -99,7 +99,8 @@ Future<void> _visitDrillDowns(WidgetTester tester) async {
   _expectNoOverflow(tester, 'Threshold');
   await tester.tap(find.text('Reorder').first);
   await tester.pumpAndSettle();
-  expect(find.byType(CreateReorderScreen), findsOneWidget);
+  expect(find.byType(LogsScreen), findsOneWidget);
+  expect(find.text('Create Reorder'), findsOneWidget);
   await _scrollThrough(tester, 'Create Reorder');
   await tester.tap(find.byIcon(Icons.arrow_back));
   await tester.pumpAndSettle();

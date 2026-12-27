@@ -48,13 +48,19 @@ async def _main(email: str) -> int:
     finally:
         await con.close()
 
-    # Its cached reports, live readings and lockout counter go too (its
-    # sessions end on their own within 7 days, and nothing can use them now).
+    # Its cached reports, live readings, lockout counter and any sales still
+    # waiting in Redis go too (its sessions end on their own within 7 days,
+    # and nothing can use them now).
     r = keys.create_redis(settings.redis_url)
     try:
         doomed = [f"nozzle-live:{n}" for n in nozzle_ids]
         doomed += [k async for k in r.scan_iter(match=f"login-fail:{email.lower()}:*")]
         doomed += [f"sales:v2:{s}:{p}" for s in station_ids for p in ("today", "weekly", "monthly", "yearly")]
+        for s in station_ids:
+            waiting = list(await r.hkeys(keys.waiting_sales_key(s)))
+            if waiting:
+                await r.hdel(keys.WAITING_SALES_INDEX, *waiting)
+            doomed.append(keys.waiting_sales_key(s))
         removed_keys = await r.delete(*doomed)
     finally:
         await r.aclose()

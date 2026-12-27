@@ -3,13 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petrolpump_flutter/data/demo_stations.dart';
 import 'package:petrolpump_flutter/models/sales.dart';
+import 'package:petrolpump_flutter/models/station.dart';
 import 'package:petrolpump_flutter/navigation/main_tabs_flow.dart';
 import 'package:petrolpump_flutter/screens/help_center_screen.dart';
 import 'package:petrolpump_flutter/screens/login_screen.dart';
 import 'package:petrolpump_flutter/screens/select_station_screen.dart';
 import 'package:petrolpump_flutter/screens/server_address_dialog.dart';
 import 'package:petrolpump_flutter/screens/signup_screen.dart';
-import 'package:petrolpump_flutter/screens/stations_added_screen.dart';
+import 'package:petrolpump_flutter/screens/stations_screen.dart';
 import 'package:petrolpump_flutter/screens/two_step_code_screen.dart';
 import 'package:petrolpump_flutter/screens/two_step_settings_screen.dart';
 import 'package:petrolpump_flutter/state/app_session.dart';
@@ -124,17 +125,41 @@ void main() {
     );
     expect(find.byTooltip('Edit location'), findsNWidgets(demoStations.length));
     expect(tester.getSize(find.byTooltip('Edit location').first), const Size(48, 48));
+  });
 
-    await _pump(
-      tester,
-      MaterialApp(home: StationsAddedScreen(stations: demoStations, onContinue: () {}, onEditStation: (_) {})),
-    );
-    expect(find.byTooltip('Edit station'), findsNWidgets(demoStations.length));
-    expect(tester.getSize(find.byTooltip('Edit station').first), const Size(48, 48));
+  testWidgets("the Add Station tab's Suspend, Reactivate and Add are 48dp buttons, and only the owner's", (tester) async {
+    final stations = [
+      demoStations[0],
+      demoStations[1].copyWith(status: StationStatus.suspended),
+      const Station(id: 'new', name: 'New', status: StationStatus.pending),
+    ];
+    Widget screen({required bool owner}) => MaterialApp(
+          home: StationsScreen(
+            stationName: 'Test',
+            stations: stations,
+            currentStationId: stations.first.id,
+            onNavTap: (_) {},
+            onAddStation: owner ? () {} : null,
+            onSetSuspended: owner ? (_, _) {} : null,
+          ),
+        );
 
-    // With nothing to open, no pencil at all rather than one that does nothing.
-    await _pump(tester, MaterialApp(home: StationsAddedScreen(stations: demoStations, onContinue: () {})));
-    expect(find.byTooltip('Edit station'), findsNothing);
+    await _pump(tester, screen(owner: true));
+    for (final label in ['Suspend', 'Reactivate', '+ Add Station']) {
+      final button = find.ancestor(of: find.text(label), matching: find.byWidgetPredicate((w) => w is ButtonStyleButton));
+      expect(button, findsOneWidget, reason: label);
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(48), reason: label);
+    }
+    // One Suspend (the active station), none for the one still being set up.
+    expect(find.text('Setup pending'), findsOneWidget);
+    expect(find.text('Suspend'), findsOneWidget);
+
+    // A Station ID sign-in sees the stations, not the owner's buttons.
+    await _pump(tester, screen(owner: false));
+    expect(find.text('Your Stations (3)'), findsOneWidget);
+    for (final label in ['Suspend', 'Reactivate', '+ Add Station']) {
+      expect(find.text(label), findsNothing, reason: label);
+    }
   });
 
   testWidgets("Login's Owner / Station ID switch says which is chosen, with 48dp tap targets", (tester) async {

@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import '../models/forecast.dart';
 import '../models/nozzle.dart';
 import '../models/sales.dart';
 import '../models/tank_stock.dart';
@@ -9,6 +10,7 @@ import '../theme/tank_health_style.dart';
 import '../widgets/app_bottom_nav_bar.dart';
 import '../widgets/app_drawer.dart';
 import '../widgets/app_top_bar.dart';
+import '../widgets/forecast_card.dart';
 import '../widgets/sales_report_widgets.dart';
 import '../widgets/station_photo.dart';
 import '../widgets/wave_clipper.dart';
@@ -33,6 +35,10 @@ class DashboardScreen extends StatefulWidget {
 
   /// This station's sales rows for a period, oldest first.
   final List<PeriodSales> Function(SalesReportPeriod period) salesFor;
+
+  /// The server's 7-day sales forecast for this station (session.forecastFor):
+  /// null until it arrives, and on demo data, when no card is shown.
+  final SalesForecast? forecast;
   final Widget? stationImage;
   final ValueChanged<int> onNavTap;
   final VoidCallback? onProfileTap;
@@ -51,6 +57,7 @@ class DashboardScreen extends StatefulWidget {
     required this.nozzles,
     required this.salesFor,
     required this.onNavTap,
+    this.forecast,
     this.stationImage,
     this.onProfileTap,
     this.onHelpCenterTap,
@@ -226,6 +233,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ],
       const SizedBox(height: 14),
       SalesTrendChart(rows: widget.salesFor(SalesReportPeriod.weekly)),
+      if (widget.forecast case final forecast?) ...[
+        const SizedBox(height: 14),
+        ForecastCard(forecast: forecast),
+      ],
       const SizedBox(height: 20),
       const Text(
         'Fuel Breakdown',

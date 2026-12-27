@@ -24,12 +24,18 @@ station password) answer 403.
 
 When a fill ends, the device posts it to /nozzles/<id>/fills. It waits in
 Redis until the AI sales agent finds its product and decides whether it is
-a sale; GET /stations/<id>/fills shows the decisions. The agent is an n8n
-workflow, which uses the /agent routes (app/agent_api.py, protected by
-AGENT_API_KEY), or the Python process in agent/.
+a sale. An accepted sale waits in Redis too, until its station has 10; then
+the 10 are saved to PostgreSQL together (app/waiting_sales.py). GET
+/stations/<id>/fills shows the decisions and the sales waiting. The agent
+is an n8n workflow, which uses the /agent routes (app/agent_api.py,
+protected by AGENT_API_KEY), or the Python process in agent/.
+
+GET /stations/<id>/forecast gives the next 7 days' sales per grade from a
+small neural network written with NumPy (app/forecast.py, app/neural_net.py).
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -53,7 +59,9 @@ from . import totp
 from .agent_api import router as agent_router
 from .config import load_settings
 from .db import create_pool
+from .forecast import ForecastService, NotEnoughHistory
 from .store import Store
+from .waiting_sales import WaitingSales
 from .validation import (
     ApiError,
     is_valid_email,
@@ -81,11 +89,31 @@ async def lifespan(app: FastAPI):
         raise
     app.state.store = Store(pool)
     app.state.redis = keys.create_redis(settings.redis_url)
+    fresh = asyncio.create_task(_keep_forecast_fresh(app))
     try:
         yield
     finally:
+        fresh.cancel()
         await app.state.redis.aclose()
         await pool.close()
+
+
+async def _keep_forecast_fresh(app: FastAPI) -> None:
+    """Trains the day's forecast network in the background, soon after
+    start-up and then within an hour of each midnight, so an owner rarely
+    waits for it (training takes a few seconds). A forecast asked for
+    before that trains it there and then."""
+    while True:
+        try:
+            today = (await app.state.store.local_now()).date()
+            await app.state.forecasts.todays_model(app.state.store, today)
+        except asyncio.CancelledError:
+            raise
+        except NotEnoughHistory:
+            pass
+        except Exception:  # noqa: BLE001 - logged; tried again in an hour
+            log.exception("Training the sales forecast's network failed; it is tried again in an hour.")
+        await asyncio.sleep(3600)
 
 
 settings = load_settings()
@@ -96,6 +124,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.state.settings = settings
+# The sales forecast's neural network (app/forecast.py): one a day, kept here.
+app.state.forecasts = ForecastService()
 app.add_middleware(
     CORSMiddleware,
     # Bearer tokens, not cookies, so allowing an origin doesn't let another
@@ -240,6 +270,17 @@ async def _owned_station(request: Request, session: Session, raw_id: str) -> int
     if not await _store(request).owns_station(session.owner_id, station_id):
         raise ApiError(404, "Station not found.")
     return station_id
+
+
+STATION_SUSPENDED = "This station is suspended. Make it active again to record anything for it."
+
+
+async def _refuse_if_suspended(request: Request, station_id: int) -> None:
+    """409 for a change to a suspended station (one its owner has sold): it
+    keeps its history, but nothing new is recorded for it until the owner
+    makes it active again."""
+    if await _store(request).station_suspended(station_id):
+        raise ApiError(409, STATION_SUSPENDED)
 
 
 def _grade_map(body: dict[str, Any], key: str) -> dict[str, Any]:
@@ -436,6 +477,10 @@ async def _check_station_password(request: Request, verify) -> tuple[int, dict[s
         await _count_failure(redis, ip, failures_key)
         raise ApiError(401, "Wrong station ID or password.")
     await redis.delete(failures_key)
+    # Checked only after the password, so a stranger can't learn it's
+    # suspended; whoever has the password is told why they can't get in.
+    if await _store(request).station_suspended(station_id):
+        raise ApiError(403, "This station is suspended. Its owner can make it active again.")
     return station_id, found
 
 
@@ -585,18 +630,43 @@ async def create_station(request: Request, session: Session = Depends(signed_in_
 
 @app.patch("/stations/{station_id}", tags=["Stations"])
 async def update_station(request: Request, station_id: str, session: Session = Depends(signed_in_owner)) -> JSONResponse:
+    """Renames a station, changes its location, and/or suspends it
+    ("status": "suspended", e.g. once it's sold) or makes it active again
+    ("active"). Suspending signs out its device and its Station ID
+    sign-ins; neither can sign in again until it's active."""
     body = await _body(request)
     name = optional_string(body, "name", max_length=100)
     if name is not None and not name:
         raise ApiError(422, '"name" can\'t be empty.')
     location = optional_string(body, "location", max_length=255)
-    if name is None and location is None:
-        raise ApiError(422, 'Send a new "name" or "location".')
-    station = await _store(request).update_station(
-        owner_id=session.owner_id, station_id=parse_id(station_id), name=name, location=location
-    )
-    if station is None:
-        raise ApiError(404, "Station not found.")
+    status = optional_string(body, "status", max_length=20)
+    if status is not None and status not in ("active", "suspended"):
+        raise ApiError(422, '"status" must be active or suspended.')
+    if name is None and location is None and status is None:
+        raise ApiError(422, 'Send a new "name", "location" or "status".')
+    sid = parse_id(station_id)
+    store = _store(request)
+    station = None
+    # The status first: it's the change that can be refused, so a refusal
+    # leaves the name and location as they were too.
+    if status is not None:
+        station = await store.set_station_status(owner_id=session.owner_id, station_id=sid, status=status)
+        if station is None:
+            raise ApiError(404, "Station not found.")
+        if status == "suspended":
+            await keys.revoke_device_sessions(_redis(request), sid)
+            await keys.revoke_station_sign_ins(_redis(request), sid)
+            # It will get no 10th sale now, so the sales it has waiting in
+            # Redis are saved at once. If that fails they stay waiting, and
+            # `python -m app.save_waiting_sales` saves them later.
+            try:
+                await WaitingSales(store, _redis(request)).save_now(sid)
+            except Exception:  # noqa: BLE001 - the suspension itself is done; this is logged
+                log.exception("Saving suspended station %s's waiting sales failed", sid)
+    if name is not None or location is not None:
+        station = await store.update_station(owner_id=session.owner_id, station_id=sid, name=name, location=location)
+        if station is None:
+            raise ApiError(404, "Station not found.")
     return JSONResponse(station)
 
 
@@ -630,6 +700,20 @@ async def summary(request: Request, station_id: str, period: str = "today",
     return JSONResponse(await _store(request).summary(sid, period))
 
 
+@app.get("/stations/{station_id}/forecast", tags=["Sales"])
+async def forecast(request: Request, station_id: str, session: Session = Depends(signed_in)) -> JSONResponse:
+    """Each grade's sales for the next 7 days, today first, from the neural
+    network (app/forecast.py), and the day each tank would fall below its
+    threshold if no fuel were delivered. The network is trained once a day
+    on every station's sales, soon after start-up and within an hour of
+    each midnight; a request that comes before that waits for it (a few
+    seconds).
+    {"available": false, "reason": ...} while there is
+    too little sales history to train it."""
+    sid = await _owned_station(request, session, station_id)
+    return JSONResponse(await request.app.state.forecasts.station_forecast(_store(request), sid))
+
+
 @app.get("/stations/{station_id}/tanks", tags=["Tanks"])
 async def tanks(request: Request, station_id: str, session: Session = Depends(signed_in)) -> JSONResponse:
     sid = await _owned_station(request, session, station_id)
@@ -643,6 +727,7 @@ async def set_threshold(request: Request, tank_id: str, session: Session = Depen
     tank = await store.owned_tank(session.owner_id, tid)
     if tank is None or (session.station_id is not None and tank["stationId"] != str(session.station_id)):
         raise ApiError(404, "Tank not found.")
+    await _refuse_if_suspended(request, int(tank["stationId"]))
     body = await _body(request)
     litres = calc.stored_litres(require_number(body, "litres", minimum=calc.ONE, maximum=calc.MAX_CAPACITY_LITRES))
     if litres > Decimal(str(tank["capacity"])):
@@ -678,6 +763,8 @@ async def nozzle_live(request: Request, nozzle_id: str, caller: Caller = Depends
     store = _store(request)
     if not await _caller_has_nozzle(request, caller, nid):
         raise ApiError(404, "Nozzle not found.")
+    if await store.nozzle_station_suspended(nid):
+        raise ApiError(409, STATION_SUSPENDED)
     body = await _body(request)
     status = require_string(body, "status", max_length=20)
     if status not in ("dispensing", "idle", "fault"):
@@ -707,6 +794,8 @@ async def nozzle_fill(request: Request, nozzle_id: str, caller: Caller = Depends
     nid = parse_id(nozzle_id)
     if not await _caller_has_nozzle(request, caller, nid):
         raise ApiError(404, "Nozzle not found.")
+    if await _store(request).nozzle_station_suspended(nid):
+        raise ApiError(409, STATION_SUSPENDED)
     body = await _body(request)
     litres = calc.stored_litres(require_number(body, "litres", minimum=calc.ZERO, maximum=Decimal(100_000)))
     if litres <= 0:
@@ -724,11 +813,16 @@ async def nozzle_fill(request: Request, nozzle_id: str, caller: Caller = Depends
 @app.get("/stations/{station_id}/fills", tags=["Nozzles"])
 async def station_fills(request: Request, station_id: str, session: Session = Depends(signed_in)) -> JSONResponse:
     """What the AI sales agent decided about the station's latest fills
-    (saved as a sale, or flagged with its reason), newest first, and
-    whether the agent is running."""
+    (saved as a sale, or flagged with its reason), newest first; the sales
+    it accepted that wait in Redis until the station has 10 (waitingSales,
+    oldest first); and whether the agent is running."""
     sid = await _owned_station(request, session, station_id)
-    running = await _redis(request).get(keys.AGENT_ALIVE_KEY) is not None
-    return JSONResponse({"agentRunning": running, "fills": await _store(request).station_fills(sid)})
+    redis = _redis(request)
+    running = await redis.get(keys.AGENT_ALIVE_KEY) is not None
+    waiting = WaitingSales(_store(request), redis)
+    return JSONResponse({"agentRunning": running, "fills": await _store(request).station_fills(sid),
+                         "waitingSales": [s.as_api() for s in await waiting.waiting_for(sid)],
+                         "batchSize": waiting.batch_size})
 
 
 @app.put("/stations/{station_id}/device-password", tags=["Station devices"], status_code=204)
@@ -812,6 +906,7 @@ async def place_order(request: Request, station_id: str, session: Session = Depe
     """Rejected (422, with the reason) when it doesn't fit the tank's room:
     its space left minus the litres already on order."""
     sid = await _owned_station(request, session, station_id)
+    await _refuse_if_suspended(request, sid)
     body = await _body(request)
     vehicle = optional_string(body, "vehicle", max_length=20) or "carriage"
     if vehicle not in ("self", "carriage"):
@@ -840,6 +935,7 @@ async def add_vehicle_log(request: Request, station_id: str, session: Session = 
     up to 50,000); a pending one may leave them out. A station sign-in may
     log for its own station, as it places reorders."""
     sid = await _owned_station(request, session, station_id)
+    await _refuse_if_suspended(request, sid)
     body = await _body(request)
     vehicle = require_string(body, "vehicle", max_length=20)
     if vehicle not in calc.LOG_VEHICLES:

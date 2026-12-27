@@ -12,18 +12,28 @@ import '../state/app_session.dart';
 /// the [ApiException]'s message. Returns whether it succeeded, so the flow
 /// only moves on (closes the form, opens the next screen) when it did.
 ///
-/// On demo data there is nothing to wait for or to fail, so it just runs.
+/// On demo data there is nothing to wait for, so it just runs; a refusal
+/// the session makes there itself (the same rule the server would apply,
+/// such as suspending the last active station) shows the same way.
 Future<bool> runServerAction(
   BuildContext context,
   Future<void> Function() action, {
   bool showProgress = true,
 }) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void show(ApiException error) => messenger
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(error.message)));
   if (!AppSessionScope.read(context).usesServer) {
-    await action();
-    return true;
+    try {
+      await action();
+      return true;
+    } on ApiException catch (error) {
+      show(error);
+      return false;
+    }
   }
   final navigator = Navigator.of(context);
-  final messenger = ScaffoldMessenger.maybeOf(context);
   if (showProgress) {
     unawaited(showDialog<void>(
       context: context,
@@ -38,9 +48,7 @@ Future<bool> runServerAction(
     await action();
     return true;
   } on ApiException catch (error) {
-    messenger
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(error.message)));
+    show(error);
     return false;
   } finally {
     // Navigator.pop ignores the spinner's PopScope (that only stops the

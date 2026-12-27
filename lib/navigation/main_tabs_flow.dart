@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import '../models/sales.dart';
+import '../models/station.dart';
 import '../models/tank_stock.dart';
-import '../screens/create_reorder_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/help_center_screen.dart';
 import '../screens/logs_screen.dart';
 import '../screens/nozzles_screen.dart';
 import '../screens/settings_screen.dart';
+import '../screens/stations_screen.dart';
 import '../screens/stock_screen.dart';
 import '../screens/threshold_screen.dart';
 import '../state/app_session.dart';
@@ -16,17 +17,18 @@ import '../theme/tank_health_style.dart';
 import '../widgets/app_bottom_nav_bar.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/tank_widgets.dart';
+import 'add_station_route.dart';
 import 'login_flow.dart';
 import 'profile_flow.dart';
 import 'route_guard.dart';
 import 'select_station_flow.dart';
 import 'server_action.dart';
 
-/// The five bottom-nav tabs (Dashboard / Nozzles / Tanks / Stock / Logs)
-/// for the session's current station. Each tab is a full Scaffold with its
-/// own AppBottomNavBar; they all sit in an IndexedStack, so switching tabs
-/// only changes which one is visible and each keeps its state (a half-filled
-/// log, the chosen Dashboard period, the scroll position). Each tab's key
+/// The five bottom-nav tabs (Dashboard / Nozzles / Tanks / Stock / Add
+/// Station) for the session's current station. Each tab is a full Scaffold
+/// with its own AppBottomNavBar; they all sit in an IndexedStack, so
+/// switching tabs only changes which one is visible and each keeps its state
+/// (the chosen Dashboard period, the scroll position). Each tab's key
 /// includes the station id, so switching station starts every tab afresh
 /// instead of carrying one station's form or selection into another's.
 ///
@@ -101,13 +103,14 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
     if (tappedTab != null && mounted) setState(() => _tabIndex = tappedTab);
   }
 
-  // Set Threshold / Create Reorder on ANY tank card opens the full list of
-  // that station's tanks, matching ThresholdScreen and CreateReorderScreen's
-  // own design. [from] is the context of the route doing the opening (the
-  // tabs, or Threshold for its Reorder button), checked so a double tap
-  // opens one screen. Each route reads the session in its builder, so a
-  // confirmed threshold or a placed order redraws that screen - and Stock
-  // and Tanks underneath - straight away.
+  // Set Threshold on ANY tank card opens the full list of that station's
+  // tanks, matching ThresholdScreen's own design; Create Reorder (and
+  // Threshold's Reorder button) opens the vehicle log form as its own page.
+  // [from] is the context of the route doing the opening (the tabs, or
+  // Threshold for its Reorder button), checked so a double tap opens one
+  // screen. Each route reads the session in its builder, so a confirmed
+  // threshold or a saved log redraws that screen - and the tabs underneath
+  // - straight away.
 
   void _openThreshold(BuildContext from, String stationId) {
     if (!isTopRoute(from)) return;
@@ -140,39 +143,62 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
       MaterialPageRoute(
         builder: (context) {
           final session = AppSessionScope.of(context);
-          final tanks = session.tanksFor(stationId);
-          return CreateReorderScreen(
+          return LogsScreen(
             stationName: session.stationById(stationId)?.name ?? '',
-            tanks: tanks,
-            // What's already on order shrinks each tank's limit, so the form
-            // allows exactly what placeReorder will accept.
-            pendingLitres: {for (final t in tanks) t.id: session.pendingLitresFor(t.id)},
+            entries: session.logsFor(stationId),
+            nozzles: session.nozzlesFor(stationId),
             onBack: () => Navigator.of(context).pop(),
-            // Stays open, so more tanks can be reordered; the order is at
-            // the top of Stock's Recent Purchased Orders.
-            onSubmitReorder: (tank, litres) async {
-              PurchaseOrder? order;
-              final sent = await runServerAction(
-                context,
-                () async => order = await session.placeReorder(stationId: stationId, tank: tank, litres: litres),
-              );
-              // A server refusal has already been shown, with its reason.
-              if (!sent || !context.mounted) return;
-              final placed = order;
-              _showSnackBar(
-                context,
-                placed != null
-                    ? '${placed.poNumber} placed: ${formatThousands(placed.litres)} L of ${placed.fuelName}'
-                    // The form checks the same limit, so this only happens
-                    // if the tank changed under it; say so rather than
-                    // emptying the field in silence.
-                    : 'Order not placed: the ${tank.fuelName} tank has no room for ${formatThousands(litres)} L',
-              );
+            // Same save as the Logs tab: a refusal shows its reason and the
+            // form keeps what was typed.
+            onSaveLog: (log) async {
+              var saved = false;
+              await runServerAction(context, () async => saved = await session.addVehicleLog(stationId: stationId, log: log) != null);
+              return saved;
             },
           );
         },
       ),
     );
+  }
+
+  /// Suspends [station] (one the owner sold), after asking, or makes it
+  /// active again. A suspension the session would refuse (a station still
+  /// being set up, or the last active one) says why instead of asking.
+  /// Suspending the station the tabs show switches them to another.
+  Future<void> _setSuspended(Station station, bool suspended) async {
+    if (!isTopRoute(context)) return;
+    final session = AppSessionScope.read(context);
+    if (suspended) {
+      final refusal = session.suspendRefusal(station.id);
+      if (refusal != null) {
+        _showSnackBar(context, refusal);
+        return;
+      }
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Suspend ${station.name}?'),
+          content: const Text(
+            'Do this once the station is sold. It stays in your list with its history, but it '
+            "can't be opened, nothing new is recorded for it, and its device and Station ID "
+            'sign-in stop working. You can make it active again later.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: TextButton.styleFrom(foregroundColor: AppColors.statusFault),
+              child: const Text('Suspend'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    final done = await runServerAction(context, () => session.setStationSuspended(station.id, suspended: suspended));
+    if (done && mounted) {
+      _showSnackBar(context, suspended ? '${station.name} suspended' : '${station.name} is active again');
+    }
   }
 
   static void _showSnackBar(BuildContext context, String message) {
@@ -218,6 +244,7 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
         tanks: tanks,
         nozzles: nozzles,
         salesFor: salesFor,
+        forecast: session.forecastFor(id),
         onNavTap: _goToTab,
         onProfileTap: _openProfile,
         onHelpCenterTap: _openHelpCenter,
@@ -256,19 +283,19 @@ class _MainTabsFlowState extends State<MainTabsFlow> {
         onSettingsTap: _openSettings,
         onLogoutTap: () => logOut(context),
       ),
-      LogsScreen(
-        key: ValueKey('logs-$id'),
+      StationsScreen(
+        key: ValueKey('stations-$id'),
         stationName: station.name,
-        entries: session.logsFor(id),
-        nozzles: nozzles,
+        stations: session.stations,
+        currentStationId: id,
         onNavTap: _goToTab,
-        // With the server, a refusal (e.g. a nozzle removed meanwhile) shows
-        // its reason and the form keeps what was typed.
-        onSaveLog: (log) async {
-          var saved = false;
-          await runServerAction(context, () async => saved = await session.addVehicleLog(stationId: id, log: log) != null);
-          return saved;
-        },
+        // Adding, suspending and reactivating are the owner's (the server
+        // refuses them to a Station ID sign-in too).
+        onAddStation: session.isStationSignIn ? null : () => openAddStation(context),
+        onSetSuspended: session.isStationSignIn ? null : _setSuspended,
+        notice: session.isStationSignIn
+            ? "Only the owner can add or suspend stations. Sign in with the owner's email and password."
+            : null,
       ),
     ];
 

@@ -7,9 +7,13 @@ It works on the same PostgreSQL database (`fuelmanagementsystemdb`) and the same
 - Sales rows also carry revenue: what the sales actually took, each at its own price.
 - `GET /stations/<id>/summary?period=` gives a gross-profit report.
 
-It also has an **AI sales agent**. When a pump finishes a fill, Claude finds the product and decides whether the fill is a real sale; the sale is then saved in PostgreSQL. The agent is an **n8n workflow** (`n8n/`, see [AI agent in n8n](#ai-agent-in-n8n)), with a Python version in `agent/` as a backup (see [AI sales agent](#ai-sales-agent)).
+It also has an **AI sales agent**. When a pump finishes a fill, Claude finds the product and decides whether the fill is a real sale. Accepted sales wait in Redis, and when a station has 10 of them, all 10 are saved in PostgreSQL together (see [Sales wait in Redis until there are 10](#sales-wait-in-redis-until-there-are-10)). The agent is an **n8n workflow** (`n8n/`, see [AI agent in n8n](#ai-agent-in-n8n)), with a Python version in `agent/` as a backup (see [AI sales agent](#ai-sales-agent)).
 
-Every calculation is in one file, [app/calculations.py](app/calculations.py). [AUDIT_REPORT.md](AUDIT_REPORT.md) explains each one and how it was verified.
+It also has a **sales forecast made by a neural network** written from scratch with NumPy: it learns every station's daily sales and predicts each grade's next 7 days, and the day each tank would fall below its reorder threshold (see [Sales forecast (neural network)](#sales-forecast-neural-network)). The app shows it on the Dashboard.
+
+The database can stay on this PC or move to **Supabase**, PostgreSQL in the cloud; one command copies it there and checks the copy (see [Moving the database to Supabase](#moving-the-database-to-supabase)). Redis stays on Redis Cloud either way.
+
+Every calculation is in one file, [app/calculations.py](app/calculations.py). [AUDIT_REPORT.md](AUDIT_REPORT.md) explains each one and how it was verified; [CLOUD_ML_AUDIT.md](CLOUD_ML_AUDIT.md) covers the database, the cloud and the neural network; [STEP_BY_STEP_GUIDE.md](STEP_BY_STEP_GUIDE.md) is the plain guide to what is left to set up and to the tests.
 
 ## Folder layout
 
@@ -24,13 +28,16 @@ Every calculation is in one file, [app/calculations.py](app/calculations.py). [A
 | `app/station_password.py` | Sets a gas station's own password, for its device to sign in with. |
 | `app/totp.py`, `app/two_step_reset.py` | Two-step login: the 6-digit codes of an authenticator app (RFC 6238, standard library only), and the command that turns it off for an owner who lost their phone. |
 | `app/ensure_keys.py` | Adds a missing secret key (such as `TWO_STEP_KEY`) to `.env`. `start_server.bat` runs it. |
-| `app/backup.py`, `backup_db.bat` | Backs up the PostgreSQL database into `backups\` (git-ignored), checks that the file reads back complete, and puts a copy locked with the backup password (AES-256) in `OneDrive\PARCO backups`. Runs every day by itself (Windows task "PARCO database backup"). Keeps the newest 14 in each place. |
+| `app/backup.py`, `backup_db.bat` | Backs up the PostgreSQL database into `backups\` (git-ignored), checks that the file reads back complete, and puts a copy locked with the backup password (AES-256) in `OneDrive\PARCO backups` and/or in **Amazon S3** (AWS cloud storage; see [Backups in Amazon S3](#backups-in-amazon-s3)). Runs every day by itself (Windows task "PARCO database backup"). Keeps the newest 14 here and in the OneDrive folder. |
+| `app/waiting_sales.py`, `app/save_waiting_sales.py` | The sales the AI agent accepted, waiting in Redis until their station has 10, then saved to PostgreSQL together; and the command that saves them at once. |
+| `app/neural_net.py`, `app/forecast.py` | The sales forecast: a neural network written from scratch with NumPy (35 inputs, 16 hidden neurons, 7 outputs; trained by backpropagation), and what it learns from, how it is checked against two simple rules, the tank outlook and the once-a-day training. See [Sales forecast (neural network)](#sales-forecast-neural-network). |
+| `app/supabase.py` | Moves the database to Supabase and keeps it locked there (`--check`, `--move`, `--fix`). See [Moving the database to Supabase](#moving-the-database-to-supabase). |
 | `start_tunnel.bat` | Opens the secure tunnel that lets owners in other countries reach this server over https. See [Signing in from another country](#signing-in-from-another-country). |
 | `n8n/` | The AI sales agent in n8n: the workflow (`sales_agent.workflow.json`), its one-time setup (`setup.py`) and its end-to-end test (`test_n8n_agent.py`). `app/agent_api.py` holds the backend routes it calls. |
-| `agent/` | The Python version of the AI sales agent (`python -m agent`), kept as a backup: takes each finished fill from Redis, has Claude find its product and decide whether it is a sale, and saves the decision and the sale in PostgreSQL. |
+| `agent/` | The Python version of the AI sales agent (`python -m agent`), kept as a backup: takes each finished fill from Redis, has Claude find its product and decide whether it is a sale, and keeps the decision (a sale waits in Redis for the station's 10th; a flag goes to PostgreSQL at once). |
 | `devices/` | The pump-to-Redis chain: the serial protocol (microcontroller → ESP32), the ESP32 and pump-simulator sketches, and a simulator to test without hardware. See [devices/README.md](devices/README.md). |
-| `migrations/`, `seed/` | The schema migrations and the demo data. `001` is the same file the Dart backend uses; `002`–`007` add the station device password, the AI agent's fills, two-step login, an index on every foreign key, rules the database keeps itself (a real fuel grade, stock counted once and in the right direction, one current price per grade, nothing linked across stations), and a CNIC unique per owner. |
-| `tests/` | Unit tests: calculations, validation, settings, the HTTP layer and the AI sales agent, against in-memory fakes of the databases and of Claude. |
+| `migrations/`, `seed/` | The schema migrations and the demo data. `001` is the same file the Dart backend uses; `002`–`009` add the station device password, the AI agent's fills, two-step login, an index on every foreign key, rules the database keeps itself (a real fuel grade, stock counted once and in the right direction, one current price per grade, nothing linked across stations), a CNIC unique per owner, the removal of staff and shifts (`008`), a station status of `suspended` for one its owner has sold (`009`), and the table that keeps the forecast's trained networks (`010`). |
+| `tests/` | Unit tests: calculations, validation, settings, the HTTP layer, the AI sales agent, the sales waiting in Redis, the S3 backup copies, the neural network (including a check of its gradients against numerical ones), the forecast and the Supabase move's SQL, against in-memory fakes of the databases, of Claude and of S3. |
 | `audit/` | The independent audit (`python -m audit`) and its own test (`python -m audit.mutation_test`), plus two read-only database checks: `db_probe.py` (settings, sizes, missing indexes, security) and `db_timing.py` (how fast typical lookups are). |
 | `mpi_analytics/`, `run_mpi.bat` | Parallel and distributed processing with MPI (mpi4py on MS-MPI): the sales analysis and the stock check split across several processes. See [Parallel analytics with MPI](#parallel-analytics-with-mpi). |
 | `postman/` | The Postman collection and environment. |
@@ -78,7 +85,7 @@ Run these from `C:\Flutter\petrolpump_flutter\backend`. `py` below stands for `.
 | `py -m app.check` | Tests PostgreSQL and Redis, and lists any table or column the API needs that is missing. It changes nothing. |
 | `py -m app.migrate` | Applies new files in `migrations/`. It shares the `schema_migrations` table with the Dart tool, so each file runs only once overall. |
 | `py -m app.migrate --seed` | Also loads the demo data: `owner@parco.example` / `demo1234`. |
-| `py -m app.migrate --remove-demo --seed` | Reloads the demo data, so its year of sales ends today. |
+| `py -m app.migrate --remove-demo --seed` | Reloads the demo data, so its year of sales ends today. The demo stations get new ids (set a station's password again with `app.station_password`), and the forecast's saved networks are deleted, so the next forecast learns from the new sales. |
 | `py -m app` | Starts the API on port 8080 (`SERVER_PORT`). `/health` checks both databases; `/docs` lists every endpoint and lets you try them. |
 | `py -m app.station_password 34` | Sets the password of gas station 34. Its device signs in with station ID 34 and this password. You type the password twice and it is never shown; devices signed in with the old one are signed out. |
 | `start_tunnel.bat` | Opens the secure tunnel (double-click, after `start_server.bat`) and prints the `https://…trycloudflare.com` address for owners abroad. The first time, it downloads Cloudflare's `cloudflared.exe` into `tools\`. |
@@ -86,17 +93,118 @@ Run these from `C:\Flutter\petrolpump_flutter\backend`. `py` below stands for `.
 | `py -m app.two_step_reset owner@example.com` | Turns two-step login off for that owner, e.g. after they lost their phone. They then sign in with the password alone and can turn it on again. |
 | `start_n8n.bat` | Starts the AI sales agent in n8n at `http://localhost:5678` (double-click). The first time, it installs n8n and runs `n8n\setup.py`. |
 | `py n8n\setup.py` | Sets up the n8n agent: adds `AGENT_API_KEY` to `.env`, imports the workflow and the keys into n8n, and switches the workflow on once `ANTHROPIC_API_KEY` is in `.env`. |
-| `py n8n\test_n8n_agent.py` | The n8n agent's end-to-end test with a stand-in Claude (no cost); writes `n8n/E2E_RESULTS.md`. |
+| `py n8n\test_n8n_agent.py 1412` | The n8n agent's end-to-end test with a stand-in Claude (no cost), on station 1412 (use a demo station that has a password); it asks for the station's password. Writes `n8n/E2E_RESULTS.md`. |
 | `py -m agent` | Starts the Python version of the agent instead (or double-click `start_agent.bat`). It needs `ANTHROPIC_API_KEY` in `.env`. `--once` decides the fills waiting now and stops; `--no-ai` is a test mode without Claude. |
-| `py -m pytest` | Runs the unit tests. They never touch the real database, and never call Claude. |
+| `py -m app.save_waiting_sales` | Saves the sales waiting in Redis to PostgreSQL now, however many (normally they wait for the station's 10th), e.g. before closing the day's books or reloading the demo data. `py -m app.save_waiting_sales 34` saves station 34's only; `--list` only shows what is waiting. |
+| `py -m app.forecast 1412` | Trains the forecast's neural network now, saves it, prints how well it did against the two simple rules, and station 1412's next 7 days. `--no-save` trains and shows without saving. The server trains one by itself each day, so this is for seeing the details. |
+| `py -m app.supabase --check` | Tests the Supabase settings in `.env` and shows what is there: tables, time zone, locks, the server's account. Changes nothing. |
+| `py -m app.supabase --move` | Copies this PC's database into a new, empty Supabase project, checks every row arrived, locks it and switches `.env` to it. See [Moving the database to Supabase](#moving-the-database-to-supabase). |
+| `py -m app.supabase --fix` | Finishes or repairs the set-up on Supabase (time zone, migrations, the server's account, the locks). `--new-password` also gives the server's account a new password. |
+| `py -m pytest` | Runs the unit tests. They never touch the real database, never call Claude and never reach AWS or Supabase. |
 | `py -m audit` | Runs the audit against the running server and writes `AUDIT_RESULTS.md`. Options: `--base-url http://localhost:8081`, plus `--email` and `--password` for the owner to check. |
 | `py -m audit.mutation_test` | Tests the audit itself. It plants deliberate bugs in a copy of the backend and checks that the audit catches each one. It takes a few minutes and writes `MUTATION_RESULTS.md`. |
-| `backup_db.bat` | Backs up the database to `backups\fuelmanagementsystemdb-<date>_<time>.dump`, reads the file back to check it, and puts a **locked** copy (`.dump.pgp`, AES-256 with your backup password) in `OneDrive\PARCO backups` (or `BACKUP_COPY_DIR`), so a copy survives this PC. The first time, it asks you to choose the backup password: **write it down somewhere other than this PC**. Keeps the newest 14 in each place. |
+| `backup_db.bat` | Backs up the database to `backups\fuelmanagementsystemdb-<date>_<time>.dump`, reads the file back to check it, and puts a **locked** copy (`.dump.pgp`, AES-256 with your backup password) in `OneDrive\PARCO backups` (or `BACKUP_COPY_DIR`) and, once it is set up, in Amazon S3, so a copy survives this PC. The first time, it asks you to choose the backup password: **write it down somewhere other than this PC**. Keeps the newest 14 here and in the OneDrive folder. |
+| `py -m app.backup --check-s3` | Checks the Amazon S3 settings in `.env` by putting a small test file (`connection-check.txt`) in the bucket. See [Backups in Amazon S3](#backups-in-amazon-s3). |
 | `py -m app.backup --schedule 03:00` | Sets up the daily backup (already done: Windows task "PARCO database backup", 03:00 on this PC's clock, or at the next chance if the PC was off). Each run writes a line to `backups\backup.log`. |
 | `py -m app.backup --unlock <file>.dump.pgp` | Turns a locked copy back into a `.dump`. To restore a `.dump`, stop the server first, then: `pg_restore --clean --if-exists -h localhost -U postgres -d fuelmanagementsystemdb backups\<file>.dump` (pg_restore is in `C:\Program Files\PostgreSQL\18\bin`). |
 | `py -m app.make_app_role` | Gives the server its own limited PostgreSQL account, `parco_app` (already done): it can read and write rows but not change or drop tables, switch off checks or read files on this PC. `.env` then holds `DB_USER=parco_app` and the administrator as `DB_ADMIN_USER`/`DB_ADMIN_PASSWORD`, which only migrations and backups use. Run again to give `parco_app` a new password. |
 | `py -m audit.db_probe` | A read-only health check of the database: settings, who may connect, each table's rows and size, foreign keys without an index, duplicate indexes and how passwords are kept. |
 | `py -m audit.db_timing` | Times five typical lookups and shows whether each uses an index or reads the whole table. Read-only. |
+
+## Backups in Amazon S3
+
+The daily backup can also put its locked copy in **Amazon S3**, Amazon's cloud storage (AWS), so a copy survives even if this PC and its OneDrive are lost. Only the locked copy (`.dump.pgp`, AES-256 with your backup password) is uploaded, never the readable `.dump`, so nobody at Amazon or anyone who gets into the bucket can read it. S3 checks each copy's checksum and refuses one that arrives damaged, and keeps it encrypted on its disks too.
+
+First choose the backup password, if you haven't: double-click `backup_db.bat` once (the daily backup says "NOT copied off this PC: there is no backup password yet" until you do). **Write it down somewhere other than this PC.** Then, once:
+
+1. **Create an AWS account** at <https://aws.amazon.com> (*Create an AWS Account*). It asks for an email address, a payment card and a phone number to check who you are. Then turn on MFA (a second step at sign-in) for this account: *IAM → Dashboard → Add MFA*.
+2. **Create a bucket** (the place the copies go): *S3 → Create bucket*.
+   - **Bucket name:** one no one else has used, e.g. `parco-backups-` and something of your own.
+   - **Region:** one near you, e.g. *Asia Pacific (Mumbai)*, code `ap-south-1`. Note the code.
+   - Leave **Block all public access** ticked and the default encryption as it is.
+3. **Let S3 delete old copies.** In the bucket: *Management → Create lifecycle rule*. Name `expire-old-backups`; *Limit the scope* with the prefix `parco-backups/`; tick *Expire current versions of objects*; 30 days. (The backup's key may not delete anything, so this rule does it.)
+4. **Create a user for the backup alone:** *IAM → Users → Create user*, name `parco-backup`, no console access, no permissions yet. Open the user: *Permissions → Add permissions → Create inline policy → JSON*, paste this with your bucket's name, and name it `put-backups`:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": "s3:PutObject",
+       "Resource": "arn:aws:s3:::YOUR-BUCKET-NAME/parco-backups/*"
+     }]
+   }
+   ```
+
+   This key may only add files to that folder. It can't read, list or delete them, so even a stolen key can't take or destroy your backups.
+5. **Create its access key:** on the user, *Security credentials → Create access key → Application running outside AWS*. Copy the **Access key ID** and the **Secret access key**; the secret is shown only this once.
+6. **Put them in `.env`** (git-ignored, so they never reach GitHub):
+
+   ```
+   AWS_S3_BUCKET=your-bucket-name
+   AWS_REGION=ap-south-1
+   AWS_ACCESS_KEY_ID=AKIA...
+   AWS_SECRET_ACCESS_KEY=...
+   ```
+
+7. **Check it:** `py -m app.backup --check-s3` should answer `S3 works: put s3://your-bucket-name/parco-backups/connection-check.txt`. Then double-click `backup_db.bat` once: its report ends with the copy's place in S3. From then on the daily backup uploads one copy a day.
+
+If something is wrong, the check (and each daily run, in `backups\backup.log`) says what in plain words: a key AWS doesn't know, a secret that doesn't match, no such bucket, the bucket in another region, or this PC's clock being wrong. The OneDrive copy carries on as before (`BACKUP_COPY_DIR` moves it elsewhere).
+
+**Cost:** a locked copy is about 420 KB today, so 30 days of copies is about 13 MB: well under 1 US cent a month.
+
+**Restoring from S3:** download the `.dump.pgp` from the bucket in the AWS console (*S3 → your bucket → parco-backups/ → the file → Download*), then `py -m app.backup --unlock <file>.dump.pgp` and restore the `.dump` as above.
+
+## Sales forecast (neural network)
+
+The Dashboard's **Next 7 Days (AI Forecast)** card comes from a small neural network, written from scratch with NumPy (no machine-learning library), in [app/neural_net.py](app/neural_net.py); [app/forecast.py](app/forecast.py) feeds it.
+
+- **What it learns from:** every station's completed sales, added up per grade per day, up to yesterday. One example is 28 days of one grade at one station (each divided by their average, so a big station and a small one look alike) plus the day of the week, and the 7 days that followed them.
+- **The network:** 35 inputs → 16 hidden neurons (ReLU) → 7 outputs, one per day: 695 weights and biases. It learns by backpropagation with the Adam optimiser, and stops when it no longer gets better on days kept aside for that (early stopping). One network learns from every station and grade together.
+- **How it is checked:** the last 28 days of each history are never learned from. On them, the network's error (the share of the litres it got wrong) is compared with two simple rules: "same day last week" and "the last 28 days' average". The card shows all three. On demo data with a weekly pattern it was off by 3.6%, against 4.9% and 6.3% for the rules.
+- **Tanks:** each tank's level minus the forecast, day by day, gives the day it would fall below its reorder threshold if no fuel came.
+- **When it trains:** once a day, by itself (the first forecast asked for that day, or the server's hourly check), in about 5–10 seconds, without stopping the server answering. The network is saved in the `forecast_models` table (migration `010`), so a restart doesn't train again. A network trained by `py -m app.forecast` is used at once; reloading the demo data deletes the saved ones.
+
+It needs 28 days of a grade's sales to forecast it, and 91 days for the check; until then the card says why there is no forecast yet.
+
+## Moving the database to Supabase
+
+[Supabase](https://supabase.com) is PostgreSQL in the cloud. Moving there keeps the data off this PC and lets the server run anywhere; the app doesn't change. Redis stays on Redis Cloud.
+
+**What the move does** (`py -m app.supabase --move`):
+
+1. Refuses while the server or the AI agent is running, and when the Supabase project already has the PARCO tables, so it can never overwrite newer records there.
+2. Saves this PC's database with `pg_dump` (`backups\supabase-move-<date>.dump`, which is a backup too) and restores it into Supabase in **one transaction**: all of it arrives or none of it does.
+3. Counts every table's rows and reads every id counter on both sides; any difference stops it.
+4. Sets the Supabase database's time zone to `Asia/Karachi`, so "today" starts at the station's midnight, and applies the migrations this PC hadn't applied yet.
+5. Makes the server's own limited account there, `parco_app`, with a random password that goes only into `.env` (`SUPABASE_APP_PASSWORD`); the password is sent to Supabase already hashed (SCRAM-SHA-256).
+6. **Locks the tables.** Supabase offers every table through a web API to anyone with the project's public key. The server doesn't use it, so the API's roles lose every right on the tables, and row level security is turned on for each table with one policy that lets only `parco_app` in. `py -m app.migrate` does this again after each migration.
+7. Tests that the server signs in as `parco_app`, has the right time zone, can use pgcrypto and can't change tables; then asks before switching `.env` to Supabase (`USE_SUPABASE=true`).
+
+This PC's database is left as it was: `USE_SUPABASE=false` goes back to it (without the records made on Supabase since).
+
+**Steps** (the plain version, click by click, is in [STEP_BY_STEP_GUIDE.md](STEP_BY_STEP_GUIDE.md)):
+
+1. Make a free account at <https://supabase.com> and a **New project**: a name, a strong **database password** (keep it in a password manager; you won't see it again) and the region **South Asia (Mumbai)**.
+2. In the project, press **Connect** and choose **Session pooler**. Put its values in `.env` (yours differ from these examples):
+
+   ```
+   SUPABASE_DB_HOST=aws-0-ap-south-1.pooler.supabase.com
+   SUPABASE_DB_PORT=5432
+   SUPABASE_DB_NAME=postgres
+   SUPABASE_DB_USER=postgres.abcdefghijklmnop
+   SUPABASE_DB_PASSWORD=the database password from step 1
+   ```
+
+3. `py -m app.supabase --check`: it should connect and say the PARCO tables aren't there yet.
+4. Close the server and the AI agent windows, then `py -m app.supabase --move` and answer **Y** at the end.
+5. Start the server (`start_server.bat`). `py -m app.check` shows "connected to Supabase".
+
+**If it stops halfway**, the data that was copied is safe; fix what it says and run `py -m app.supabase --fix`. `py -m app.supabase --check` shows the state at any time.
+
+**Backups on Supabase:** `backup_db.bat` works the same, naming the files `supabase-<date>_<time>.dump` (only the PARCO tables). To restore one there: `pg_restore --clean --if-exists --no-owner -h <SUPABASE_DB_HOST> -p 5432 -U <SUPABASE_DB_USER> -d postgres backups\<file>.dump` (stop the server first).
+
+**The free plan:** 500 MB of database (today's is a few MB) and the project **pauses after a week without use**; open it in the Supabase dashboard and press *Restore* to wake it. Keep `backup_db.bat`'s daily backups: the free plan doesn't include Supabase's own.
 
 ## Parallel analytics with MPI
 
@@ -204,17 +312,19 @@ A station, tank or nozzle that isn't yours answers **404**, as if it didn't exis
 | `POST /auth/logout` | Ends the session (204). |
 | `GET /me` | The signed-in owner, with `since` (the day the account was made, station time) and `twoStep` (on or off); for a station sign-in, without the email and with `stationId`. The app also uses it to check a sign-in kept with Remember me. Every `owner` the sign-in routes return carries `since` too. |
 | `GET /stations`, `POST /stations` | List the owner's stations (with tanks and nozzles), or add one: `{name, location?, nozzleCounts, capacities}`. A station sign-in lists its own station only and can't add one. |
-| `PATCH /stations/<id>` | Rename a station and/or change its location: `{name?, location?}`. Owner only. |
+| `PATCH /stations/<id>` | Rename a station, change its location and/or suspend it: `{name?, location?, status?}`. Owner only. `status` is `suspended` (a station the owner has sold) or `active` (make it active again). A station still being set up can't be either (422), and the owner's last station that isn't suspended can't be suspended (422). Suspending signs out the station's device and Station ID sign-ins and saves the station's sales waiting in Redis to PostgreSQL (no 10th sale will come); until it's active again, both sign-ins answer 403 and anything new for it (threshold, reorder, vehicle log, nozzle reading or fill) answers 409. Its history can still be read. |
 | `GET /stations/<id>/sales?period=today\|weekly\|monthly\|yearly` | Litres and revenue per grade in each row, oldest first. |
 | `GET /stations/<id>/summary?period=...` | Gross profit per grade: revenue, average cost, cost of goods sold, profit and margin. |
+| `GET /stations/<id>/forecast` | The neural network's forecast: `{available: true, days, model, products, tanks}` (each grade's litres for the 7 days, today first; each tank's `belowThresholdOn`; the network's test error next to the two simple rules), or `{available: false, reason}` while there is too little history. The first call of a day can take a few seconds (it trains the day's network). See [Sales forecast (neural network)](#sales-forecast-neural-network). |
 | `GET /stations/<id>/tanks` | Level, capacity, threshold and litres on order for each tank. |
 | `PUT /tanks/<id>/threshold` | `{litres}`: from 1 up to the tank's capacity. |
 | `GET /stations/<id>/nozzles` | The nozzles, with any live pump reading laid over the stored ones. |
 | `PUT /nozzles/<id>/live` | `{status, litres, flowRate}`, from the station's device (its own nozzles only), the owner or the simulator. |
 | `POST /nozzles/<id>/fills` | A finished fill: `{litres}`, more than 0, kept to 2 decimals. Same callers and nozzles as `/live`. Returns `202 {fillId}`: it waits in Redis for the AI sales agent. |
-| `GET /stations/<id>/fills` | The agent's latest 50 decisions for the station, newest first (product, litres, saved or flagged, reason, sale and amount), and `agentRunning` (the Python agent only). |
+| `GET /stations/<id>/fills` | The agent's latest 50 decisions saved in PostgreSQL, newest first (product, litres, saved or flagged, reason, sale and amount); `waitingSales`, the sales it accepted that wait in Redis for the station's 10th, oldest first (litres, price, amount, reason); `batchSize` (10); and `agentRunning` (the Python agent only). |
 | `POST /agent/fills/claim` | (Agent key.) The next fill to decide, with the nozzle's product, price, tank stock and status, and its recent sales; `204` when none is waiting. For the n8n agent. |
-| `POST /agent/fills/<fill id>/save`, `/flag` | (Agent key.) Claude's decision, `{reason, model?}`. The litres and nozzle come from the queued fill, never from the request. `409` when the tank holds less than the fill, or the fill was already decided. |
+| `POST /agent/fills/<fill id>/save` | (Agent key.) Claude judged it a sale: `{reason, model?}`. The litres and nozzle come from the queued fill, never from the request. Returns `{accepted, product, litres, pricePerLitre, total, salesWaiting, batchSize, salesSavedNow}`: the sale waits in Redis, and when it is the station's 10th, all 10 are saved to PostgreSQL (`salesSavedNow`). `409` when the tank, less the litres the station's waiting sales hold back, has less than the fill, or the fill was already decided. |
+| `POST /agent/fills/<fill id>/flag` | (Agent key.) Claude found the fill odd: `{reason, model?}`. Saved in PostgreSQL at once. `409` when the fill was already decided (a sale waiting in Redis included). |
 | `POST /agent/fills/<fill id>/finish` | (Agent key.) The workflow's last step: flags the fill if it is still undecided, and takes it off the queue. |
 | `PUT /stations/<id>/device-password` | The owner sets the station's own password: `{password}`, at least 8 characters. Signs out the station's devices and everyone signed in with the old password. Owner only. |
 | `POST /device/login` | A station's device signs in: `{stationId, password}`. Returns `{token, station}`. 5 wrong passwords (from the device or the app) lock that station's sign-in for 15 minutes. |
@@ -226,7 +336,7 @@ A station, tank or nozzle that isn't yours answers **404**, as if it didn't exis
 
 ## What Redis holds
 
-Losing Redis signs everyone out and empties the caches. It can also lose fills the agent hasn't decided yet. Every decided fill, every sale and all other business data live in PostgreSQL.
+Losing Redis signs everyone out and empties the caches. It can also lose fills the agent hasn't decided yet, and the sales waiting for their station's 10th (at most 9 per station). Every flagged fill, every sale already saved and all other business data live in PostgreSQL. So keep **data persistence** switched on for the Redis Cloud database (its Configuration page: *Durability → Data persistence*, "Append-only file, every 1 second"); paid plans have it, the free plan doesn't.
 
 **Redis never holds a sign-in token itself.** Each key below that names a token uses its SHA-256 instead (`<token id>`), so someone who reads Redis still can't sign in with what they find.
 
@@ -244,7 +354,9 @@ Losing Redis signs everyone out and empties the caches. It can also lose fills t
 | `device-session:<token id>` | The station a device signed in to. | 30 days |
 | `device-sessions:<station>` | The station's device token ids, so a password change can sign them all out. | 30 days |
 | `device-login-fail:<station>:<address>` | Failed sign-ins with the station's password, from its device or the app; 5 lock that station's sign-in from that address. | 15 minutes from the first failure |
-| `pump-fills` | A stream (queue) of finished fills waiting for the AI sales agent, read through the consumer group `sales-agent`. A fill is acknowledged only after its decision is saved in PostgreSQL. | The newest 10,000 are kept |
+| `pump-fills` | A stream (queue) of finished fills waiting for the AI sales agent, read through the consumer group `sales-agent`. A fill is acknowledged only after its decision is kept: a flag in PostgreSQL, a sale in `sales-waiting:<station>`. | The newest 10,000 are kept |
+| `sales-waiting:<station>` | The sales the agent accepted for the station, waiting for its 10th: one field per fill, with the nozzle, tank, product, litres, price, amount, the agent's reason and the times. Emptied when they are saved to PostgreSQL. | Until saved |
+| `sales-waiting-fills` | Which station each waiting sale belongs to (fill id → station), so a fill is never decided twice. | Until saved |
 | `sales-agent:alive` | Set by the Python agent while it runs. | 60 seconds, renewed every few seconds |
 | `agent-attempts:<fill id>` | How many times the n8n agent has been handed a fill; after 5 it is flagged. | 1 day |
 
@@ -285,7 +397,8 @@ The Python version (`agent/`) does the same job and is kept as a backup. When a 
 ```
 pump microcontroller -> ESP32 -> backend -> Redis (pump-fills queue)
    -> AI agent (Claude): finds the product, checks the fill, decides
-   -> PostgreSQL: sale + payment + stock-ledger entry + lower tank level
+   -> Redis (sales-waiting:<station>): the sale waits for the station's 10th
+   -> PostgreSQL, 10 at a time: sale + payment + stock-ledger entry + lower tank level
    -> the app's Dashboard: sales per product
 ```
 
@@ -304,7 +417,7 @@ Without a key, the agent says what to do and stops. The fills wait in Redis unti
 |---|---|
 | `look_up_nozzle` | The station, pump and nozzle, the **product** its tank holds, the price per litre, the tank's stock and the nozzle's status. |
 | `recent_sales` | The nozzle's last 10 sales, with their average, largest and smallest. |
-| `save_sale` | Saves the fill as a sale (see below). |
+| `save_sale` | Accepts the fill as a sale (see below). It waits in Redis until the station has 10. |
 | `flag_fill` | Doesn't save it. The fill is flagged for the owner, with Claude's reason. |
 
 Claude saves an ordinary fill. It flags a fill that is far bigger than one vehicle takes, a tiny test squirt, the same litres sent twice within a minute, a nozzle in fault, or a fill the tank doesn't hold.
@@ -313,18 +426,10 @@ Claude saves an ordinary fill. It flags a fill that is far bigger than one vehic
 
 - The product comes from the records: nozzle → tank → fuel.
 - The amount is the fill's litres × the price on the price list when the fill ended.
-- `save_sale` refuses a fill bigger than the tank's stock.
-- A fill is decided only once (`pump_fills.stream_id` is unique).
+- `save_sale` refuses a fill bigger than the tank's stock, less the litres the station's waiting sales already take from that tank.
+- A fill is decided only once (`pump_fills.stream_id` is unique, and a fill waiting in Redis counts as decided).
 
-**What a saved sale writes, in one transaction:**
-
-- the `sales` row;
-- a `payments` row, marked Cash, because the pump can't know how the customer paid;
-- a `stock_ledger` row (−litres);
-- the lower tank level;
-- the `pump_fills` row with Claude's reason.
-
-The station's cached sales reports are then cleared, so the Dashboard shows the sale at once.
+An accepted sale waits in Redis until its station has 10; see [Sales wait in Redis until there are 10](#sales-wait-in-redis-until-there-are-10).
 
 **When something fails:**
 
@@ -336,7 +441,31 @@ The station's cached sales reports are then cleared, so the Dashboard shows the 
 
 **Cost:** each fill is about 3 short requests. That is about 3–4 US cents with Claude Opus 5.5, and well under 1 cent with `AGENT_MODEL=claude-haiku-5-5`.
 
-**Test mode without AI:** `py -m agent --no-ai --once` decides the waiting fills by fixed rules. It flags a nozzle in fault and a pump test under 0.5 L, and saves any other fill the tank holds. Its decisions say `rules (no AI)`. Use it to try the path without a key.
+**Test mode without AI:** `py -m agent --no-ai --once` decides the waiting fills by fixed rules. It flags a nozzle in fault and a pump test under 0.5 L, and accepts any other fill the tank holds. Its decisions say `rules (no AI)`. Use it to try the path without a key.
+
+## Sales wait in Redis until there are 10
+
+A sale the agent accepts is not written to PostgreSQL at once. It waits in Redis (`sales-waiting:<station>`), with everything it needs: the nozzle and tank, the product, the litres, the price when the fill ended, the amount and Claude's reason. **When the station's 10th sale arrives, all 10 are saved to PostgreSQL together, in one transaction, oldest first.** For each sale that writes:
+
+- the `sales` row, at the time the fill ended;
+- a `payments` row, marked Cash, because the pump can't know how the customer paid;
+- a `stock_ledger` row (−litres);
+- the lower tank level;
+- the `pump_fills` row with Claude's reason.
+
+The station's cached sales reports are then cleared, so the Dashboard shows the 10 at once. A flagged fill is no sale, so it goes to PostgreSQL at once.
+
+**What you see meanwhile.** The app's figures come from PostgreSQL, so up to 9 of a station's latest sales are not yet in the Dashboard, the reports or the tank levels. `GET /stations/<id>/fills` lists them (`waitingSales`), and `py -m app.save_waiting_sales --list` shows each station's count, litres and rupees. Their fuel is held back all the same: a new sale is refused when the tank, less the litres already waiting from it, can't hold it.
+
+**Saving sooner.** `py -m app.save_waiting_sales` saves every station's waiting sales now, however many; do this before closing the day's books, or before reloading the demo data. Suspending a station saves its waiting sales at once, because it won't get a 10th; a sale accepted for a suspended station (from a fill sent before) is saved at once too.
+
+**What keeps it safe:**
+
+- **One station at a time.** Adding, flagging and saving hold the station's lock (a PostgreSQL advisory lock), so the server and the Python agent can't both count the same 10 or sell the same litres.
+- **Nothing lost between Redis and PostgreSQL.** A batch is written to PostgreSQL first and taken out of Redis only after that worked. If Redis fails in between, the next look at the station finds those fills already in `pump_fills` and drops them from Redis, so none is saved twice.
+- **A failed write keeps the sales.** If PostgreSQL can't be reached when the 10th arrives, the sale is still accepted and all of them stay waiting; they are saved with the station's next sale, or by `py -m app.save_waiting_sales`.
+- **A tank that changed meanwhile.** If, when the batch is saved, a tank no longer holds a waiting sale's litres (fuel was adjusted by hand, say), that one is recorded as a flagged fill for the owner instead of taking the tank below empty.
+- **Losing Redis** would lose the sales waiting in it (at most 9 per station). Keep Redis Cloud's data persistence on (see [What Redis holds](#what-redis-holds)).
 
 ## Gas station devices
 

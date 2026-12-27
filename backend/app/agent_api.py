@@ -10,6 +10,8 @@ So the facts Claude sees and the rules a sale must pass are the same:
   never from the request, so Claude can't change them.
 - A fill bigger than the tank's stock is refused (409), and each fill is
   decided once.
+- An accepted sale waits in Redis until its station has 10, then the 10 are
+  saved to PostgreSQL together (app/waiting_sales.py). A flag is saved at once.
 
 A fill is acknowledged in Redis only once its decision is saved. A claimed
 fill whose run fails (Claude down, n8n stopped) stays pending and is
@@ -30,9 +32,9 @@ from fastapi.responses import JSONResponse, Response
 from redis.exceptions import ResponseError
 
 from . import cache as keys
-from . import calculations as calc
 from .store import NotEnoughFuel
 from .validation import ApiError, parse_json
+from .waiting_sales import WaitingSales
 
 CONSUMER = "n8n"
 # A claimed fill not decided within this long (a failed run) is handed out again.
@@ -65,8 +67,9 @@ router = APIRouter(prefix="/agent", tags=["AI sales agent (n8n)"], dependencies=
 
 # ---- Helpers ------------------------------------------------------------------------
 
-def _store(request: Request):
-    return request.app.state.store
+def _store(request: Request) -> WaitingSales:
+    # The store, with accepted sales held in Redis until their station has 10.
+    return WaitingSales(request.app.state.store, request.app.state.redis)
 
 
 def _redis(request: Request):
@@ -206,9 +209,10 @@ async def claim(request: Request) -> Response:
 
 @router.post("/fills/{fill_id}/save")
 async def save(request: Request, fill_id: str) -> JSONResponse:
-    """Claude judged the fill a real sale. Saved at the queued litres and the
-    price list's price; 409 when the tank doesn't hold that much, or the fill
-    was already decided."""
+    """Claude judged the fill a real sale. Accepted at the queued litres and
+    the price list's price, it waits in Redis until the station has 10
+    sales, which are then saved to PostgreSQL together. 409 when the tank
+    doesn't hold that much, or the fill was already decided."""
     body = parse_json(await request.body())
     reason = _text(body, "reason", REASON_LIMIT)
     model = _text(body, "model", MODEL_LIMIT, DEFAULT_MODEL)
@@ -217,19 +221,23 @@ async def save(request: Request, fill_id: str) -> JSONResponse:
         sale = await _store(request).save_fill_as_sale(stream_id=fill_id, nozzle_id=nozzle_id, litres=litres,
                                                        ended_at=ended_at, reason=reason, model=model)
     except NotEnoughFuel as short:
-        raise ApiError(409, f"Not saved: the tank holds only {short.in_tank} L, less than this {litres} L fill. "
-                            f"Flag the fill instead.") from None
+        raise ApiError(409, short.refusal(litres)) from None
     except LookupError:
         await _done(request, fill_id)
         raise ApiError(404, "This fill's nozzle no longer exists.") from None
     if sale is None:
         await _done(request, fill_id)
         raise ApiError(409, "This fill was already decided.")
-    await _redis(request).delete(*[keys.sales_cache_key(sale["stationId"], p) for p in calc.SALES_PERIODS])
     await _done(request, fill_id)
-    return JSONResponse({"saved": True, "saleId": str(sale["saleId"]), "product": sale["product"],
-                         "litres": float(sale["litres"]), "pricePerLitre": float(sale["unitPrice"]),
-                         "total": float(sale["total"])})
+    return JSONResponse(accepted_json(sale))
+
+
+def accepted_json(sale: dict[str, Any]) -> dict[str, Any]:
+    """What the agent (Claude) is told about a sale it accepted."""
+    saved = sum(r["decision"] == "saved" for r in sale["saved"])
+    return {"accepted": True, "product": sale["product"], "litres": float(sale["litres"]),
+            "pricePerLitre": float(sale["unitPrice"]), "total": float(sale["total"]),
+            "salesWaiting": sale["waiting"], "batchSize": sale["batchSize"], "salesSavedNow": saved}
 
 
 @router.post("/fills/{fill_id}/flag")

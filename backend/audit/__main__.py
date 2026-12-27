@@ -1629,10 +1629,19 @@ async def run(args) -> int:
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 64
+    # On Supabase the pooler gets no start-up settings: the database's own
+    # time zone must already be the station's (checked below).
+    startup = {} if settings.supabase else {
+        "server_settings": {"timezone": settings.time_zone, "application_name": "parco_audit"}}
     con = await asyncpg.connect(host=settings.db_host, port=settings.db_port, user=settings.db_user,
                                 password=settings.db_password, database=settings.db_name,
-                                ssl="require" if settings.db_ssl else "disable", command_timeout=60,
-                                server_settings={"timezone": settings.time_zone, "application_name": "parco_audit"})
+                                ssl="require" if settings.db_ssl else "disable", command_timeout=60, **startup)
+    zone = await con.fetchval("SELECT current_setting('TimeZone')")
+    if zone != settings.time_zone:
+        await con.close()
+        print(f"The database's time zone is {zone}, not {settings.time_zone}: every 'today' would be wrong.",
+              file=sys.stderr)
+        return 1
     redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=15)
     http = httpx.AsyncClient(base_url=args.base_url, timeout=60)
     rep = Report()

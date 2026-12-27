@@ -12,6 +12,7 @@ from app import cache as keys
 from app.config import ConfigError, load_settings
 from app.db import create_pool
 from app.store import Store
+from app.waiting_sales import WaitingSales
 
 from .tools import AgentStopped
 from .worker import Agent
@@ -52,7 +53,8 @@ async def _main(args: argparse.Namespace) -> int:
         print(f"Could not connect to PostgreSQL at {settings.db_host}:{settings.db_port}/{settings.db_name}: {error}")
         return 1
     redis = keys.create_redis(settings.redis_url, max_connections=3)
-    agent = Agent(store=Store(pool), redis=redis, decider=decider, model=model,
+    # Accepted sales wait in Redis until their station has 10 (app/waiting_sales.py).
+    agent = Agent(store=WaitingSales(Store(pool), redis), redis=redis, decider=decider, model=model,
                   consumer=f"agent-{socket.gethostname()}")
     print(f"AI sales agent running with {model}. Waiting for finished fills (Ctrl+C to stop)...")
     try:
