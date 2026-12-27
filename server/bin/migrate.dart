@@ -69,7 +69,7 @@ Future<void> main(List<String> args) async {
       await connection.runTx((tx) async {
         await tx.execute(await File('seed/demo.sql').readAsString(), queryMode: QueryMode.simple);
       });
-      stdout.writeln('Demo data ready. Sign in as owner@parco.example / demo1234.');
+      stdout.writeln('Demo data ready. Its login is at the top of seed/demo.sql.');
     }
   } catch (error) {
     stderr.writeln('Failed: $error');

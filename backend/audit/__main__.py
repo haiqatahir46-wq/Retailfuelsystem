@@ -21,7 +21,11 @@ Writes AUDIT_RESULTS.md (every check and what it compared) and exits with
 1 if any check failed. The server must be running.
 
     python -m audit [--base-url http://localhost:8080]
-                    [--email owner@parco.example] [--password demo1234]
+                    [--email <owner>] [--password <their password>]
+
+Without --email and --password, part B signs in as the demo owner, whose
+login it reads from the top of seed/demo.sql (kept on the owner's PC only,
+not in the repository).
 """
 from __future__ import annotations
 
@@ -1689,15 +1693,37 @@ async def run(args) -> int:
     return 1 if c[FAIL] else 0
 
 
+def demo_login() -> tuple[str, str] | None:
+    """The demo owner's email and password, from the "Sign in as:" line at
+    the top of seed/demo.sql; None when that file isn't on this PC."""
+    try:
+        text = (PROJECT_DIR / "seed" / "demo.sql").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"Sign in as:\s*(\S+)\s*/\s*(\S+)", text)
+    return (found.group(1), found.group(2)) if found else None
+
+
 def main() -> None:
     sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="python -m audit", description=__doc__.split("\n\n")[0])
     parser.add_argument("--base-url", default="http://localhost:8080", help="the running API (default %(default)s)")
-    parser.add_argument("--email", default="owner@parco.example", help="the owner whose figures part B checks")
-    parser.add_argument("--password", default="demo1234")
+    parser.add_argument("--email", help="the owner whose figures part B checks (default: the demo owner)")
+    parser.add_argument("--password", help="that owner's password (default: the demo owner's, from seed/demo.sql)")
     parser.add_argument("--out", type=Path, default=PROJECT_DIR / "AUDIT_RESULTS.md",
                         help="where to write the results (default AUDIT_RESULTS.md)")
-    sys.exit(asyncio.run(run(parser.parse_args())))
+    args = parser.parse_args()
+    if args.email is None or args.password is None:
+        login = demo_login()
+        if login is None:
+            parser.error("give --email and --password: seed/demo.sql, which holds the demo login, isn't on this PC")
+        if args.email is None:
+            args.email = login[0]
+        if args.password is None:
+            if args.email.lower() != login[0].lower():
+                parser.error(f"give --password for {args.email}")
+            args.password = login[1]
+    sys.exit(asyncio.run(run(args)))
 
 
 if __name__ == "__main__":

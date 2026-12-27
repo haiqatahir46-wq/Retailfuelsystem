@@ -62,7 +62,7 @@ void main() {
     test('ApiClient sends the entry; the server works out the amount', () async {
       final server = FakeApiServer();
       final api = server.api();
-      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.login(email: 'owner@parco.example', password: 'test-password');
 
       final entry = await api.addVehicleLog('3', _petrolLog);
       expect(server.lastLogBody, {
@@ -94,7 +94,7 @@ void main() {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(session.logsFor('3'), hasLength(1));
 
       final added = await session.addVehicleLog(stationId: '3', log: _petrolLog);
@@ -111,7 +111,7 @@ void main() {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
 
       const otherNozzle = NewVehicleLog(
         vehicle: DeliveryVehicle.self,
@@ -186,7 +186,7 @@ void main() {
       final server = FakeApiServer();
       final session = AppSession(api: server.api(), addressStore: MemoryAddressStore());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       await tester.pumpWidget(AppSessionScope(session: session, child: const MaterialApp(home: MainTabsFlow())));
       await tester.pumpAndSettle();
 

@@ -7,7 +7,7 @@ There are two ways to test:
 These two files test every endpoint of the backend:
 
 - `PARCO_Fuel_System_API.postman_collection.json`: 80 requests in 15 folders, with 161 automatic checks.
-- `PARCO_Local.postman_environment.json`: the server address and the demo login.
+- `PARCO_Local.postman_environment.json`: the server address and the demo owner's email. The passwords are left empty: you fill them in (below).
 
 The backend is the Python one in `C:\Flutter\petrolpump_flutter\backend`. The same API also runs on the old Dart server in this `server` folder.
 
@@ -22,13 +22,17 @@ Each request has a **Tests** tab that checks the reply: the status code, the fie
 
 1. **Import:** click **Import** at the top left and drag both `.json` files from this folder in. You'll see the **PARCO Fuel System API** collection and the **PARCO Local** environment.
 2. **Pick the environment:** in the top-right environment dropdown, choose **PARCO Local**.
-3. **Run everything:**
+3. **Fill in the two passwords** (they are not in these files):
+   1. In **Environments → PARCO Local**, set `password` to the demo owner's password: the `Sign in as:` line at the top of `backend/seed/demo.sql`, which is kept on your PC only (not on GitHub).
+   2. In the collection's **Variables** tab, set `stationPassword` to a station password you choose, at least 8 characters. Folders 12–14 give it to your first station.
+   3. Press **Ctrl+S** after each.
+4. **Run everything:**
    1. Hover over the collection, click **⋯**, then **Run collection**.
    2. Keep the order as it is.
    3. Click **Run PARCO Fuel System API**.
    4. Every check should be green, 161 passed. A red line names the request, the check and what came back instead.
    5. To test only the gas station's device: hover over the folder **12. Station device**, click **⋯**, then **Run folder**. It signs in by itself. The same works for **13. Station sign-in** and **14. AI sales agent**.
-4. **Or try one request at a time:**
+5. **Or try one request at a time:**
    1. Open **2. Sign in → Login (demo owner)** and click **Send**. This saves the token.
    2. Open any other request and click **Send**.
    3. The reply is at the bottom: the **Body** tab shows the JSON, and **Test Results** shows the checks.
@@ -56,12 +60,12 @@ Each request has a **Tests** tab that checks the reply: the status code, the fie
 
 ## Afterwards
 
-A run adds a 100 L order, a staff member called *Postman Tester*, a *Postman Test Station* and a `postman-…@example.com` account. Folders 12–14 also give your first station the password `Station-Test-2026`. Folder 14 queues a 0.25 L pump test; when the AI sales agent runs, it flags it rather than saving a sale.
+A run adds a 100 L order, a staff member called *Postman Tester*, a *Postman Test Station* and a `postman-…@example.com` account. Folders 12–14 also give your first station the password in `stationPassword`. Folder 14 queues a 0.25 L pump test; when the AI sales agent runs, it flags it rather than saving a sale.
 
 To reset all of it, run this from `C:\Flutter\petrolpump_flutter\backend`: `.\.venv\Scripts\python.exe -m app.migrate --remove-demo --seed`.
 
-To run the same tests from a terminal instead of Postman, from the project root:
+To run the same tests from a terminal instead of Postman, from the project root, with the two passwords filled in:
 
 ```
-npx newman run server/postman/PARCO_Fuel_System_API.postman_collection.json -e server/postman/PARCO_Local.postman_environment.json
+npx newman run server/postman/PARCO_Fuel_System_API.postman_collection.json -e server/postman/PARCO_Local.postman_environment.json --env-var "password=<the demo password>" --env-var "stationPassword=<a station password>"
 ```

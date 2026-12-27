@@ -12,10 +12,14 @@ either one applied counts as applied for both.
                  (seed/remove_demo.sql); nothing else is touched. With
                  --seed, the demo data is removed first and loaded fresh, so
                  its year of sales ends today.
+
+The seed/ folder, with the demo data and its login, is kept on the owner's
+PC only (it is in .gitignore), so a copy of the repository has none.
 """
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 
 from .config import PROJECT_DIR, ConfigError, admin_settings, load_settings
@@ -23,6 +27,17 @@ from .db import connect
 
 MIGRATIONS_DIR = PROJECT_DIR / "migrations"
 SEED_DIR = PROJECT_DIR / "seed"
+
+
+def demo_login() -> tuple[str, str] | None:
+    """The demo owner's email and password, from the "Sign in as:" line at
+    the top of seed/demo.sql; None when that file isn't on this PC."""
+    try:
+        text = (SEED_DIR / "demo.sql").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"Sign in as:\s*(\S+)\s*/\s*(\S+)", text)
+    return (found.group(1), found.group(2)) if found else None
 
 
 async def apply_migrations(con) -> list[str]:
@@ -54,6 +69,12 @@ async def _main(args: list[str]) -> int:
     if unknown:
         print(f"Unknown option(s): {' '.join(unknown)}. Use --seed and/or --remove-demo.", file=sys.stderr)
         return 64
+    wanted = (["remove_demo.sql"] if "--remove-demo" in args else []) + (["demo.sql"] if "--seed" in args else [])
+    missing = [name for name in wanted if not (SEED_DIR / name).is_file()]
+    if missing:
+        print(f"seed/{missing[0]} isn't here: the demo data is kept on the owner's PC only, not in the "
+              "repository. Nothing was changed.", file=sys.stderr)
+        return 1
     try:
         settings = load_settings()
     except ConfigError as error:
@@ -79,7 +100,8 @@ async def _main(args: list[str]) -> int:
         if "--seed" in args:
             async with con.transaction():
                 await con.execute((SEED_DIR / "demo.sql").read_text(encoding="utf-8"))
-            print("Demo data ready. Sign in as owner@parco.example / demo1234.")
+            login = demo_login()
+            print("Demo data ready." + (f" Sign in as {login[0]} / {login[1]}." if login else ""))
         if ("--remove-demo" in args or "--seed" in args) and \
                 await con.fetchval("SELECT to_regclass('public.forecast_models') IS NOT NULL"):
             # The saved forecast networks learned from the sales as they were;

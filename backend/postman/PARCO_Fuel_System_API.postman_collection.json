@@ -81,7 +81,7 @@
     },
     {
       "key": "stationPassword",
-      "value": "Station-Test-2026"
+      "value": ""
     },
     {
       "key": "deviceToken",
@@ -101,7 +101,7 @@
     },
     {
       "key": "password",
-      "value": "demo1234"
+      "value": ""
     },
     {
       "key": "otherNozzleId",

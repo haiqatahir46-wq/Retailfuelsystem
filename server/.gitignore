@@ -2,3 +2,6 @@
 .env
 
 .dart_tool/
+
+# The demo data and its login: kept on the owner's PC only, never on GitHub.
+seed/

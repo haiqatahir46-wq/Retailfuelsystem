@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:petrolpump_flutter/models/sales.dart';
 import 'package:petrolpump_flutter/services/api_client.dart';
@@ -11,21 +13,40 @@ import 'package:petrolpump_flutter/state/app_session.dart';
 /// test run never needs the network.
 const _liveApi = String.fromEnvironment('LIVE_API');
 
-/// The first station's own password, as Postman's Test 35 sets it (or
-/// `python -m app.station_password <id>`); override with
-/// --dart-define=STATION_PASSWORD=... This test only reads it: setting it
-/// would sign that station's devices out.
-const _stationPassword = String.fromEnvironment('STATION_PASSWORD', defaultValue: 'Station-Test-2026');
+/// The first station's own password, as `python -m app.station_password <id>`
+/// (or Postman's Test 35) set it: --dart-define=STATION_PASSWORD=... The
+/// station sign-in test is skipped without it. This test only reads it:
+/// setting it would sign that station's devices out.
+const _stationPassword = String.fromEnvironment('STATION_PASSWORD');
+
+/// The demo owner's login: --dart-define=LIVE_EMAIL=... and LIVE_PASSWORD=...,
+/// or else the "Sign in as:" line at the top of backend/seed/demo.sql, which
+/// is kept on the owner's PC only (not in the repository).
+(String, String) _demoLogin() {
+  const email = String.fromEnvironment('LIVE_EMAIL');
+  const password = String.fromEnvironment('LIVE_PASSWORD');
+  if (email.isNotEmpty && password.isNotEmpty) return (email, password);
+  final seed = File('backend/seed/demo.sql');
+  final found = seed.existsSync()
+      ? RegExp(r'Sign in as:\s*(\S+)\s*/\s*(\S+)').firstMatch(seed.readAsStringSync())
+      : null;
+  if (found == null) {
+    fail('Set --dart-define=LIVE_EMAIL=... and LIVE_PASSWORD=... (backend/seed/demo.sql, '
+        'which holds the demo login, is not on this PC).');
+  }
+  return (found.group(1)!, found.group(2)!);
+}
 
 void main() {
   test(
     'signs in to the real server and loads what every tab shows',
     () async {
+      final (email, password) = _demoLogin();
       final session = AppSession(api: ApiClient(baseUrl: _liveApi));
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: email, password: password);
 
-      expect(session.owner!.email, 'owner@parco.example');
+      expect(session.owner!.email, email);
       expect(session.stations.map((s) => s.name), contains('Amir Filling, Pattoki'));
       final id = session.currentStationId!;
       expect(session.hasDataFor(id), isTrue, reason: session.loadErrorFor(id));
@@ -57,9 +78,10 @@ void main() {
   test(
     "signs in with a station's own ID and password and sees that station only",
     () async {
+      final (email, password) = _demoLogin();
       final owner = AppSession(api: ApiClient(baseUrl: _liveApi));
       addTearDown(owner.dispose);
-      await owner.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await owner.signIn(email: email, password: password);
       expect(owner.stations.length, greaterThan(1));
       final stationId = owner.stations.first.id;
       owner.signOut();
@@ -82,7 +104,11 @@ void main() {
       expect(session.salesFor(stationId, SalesReportPeriod.weekly), hasLength(7));
       session.signOut();
     },
-    skip: _liveApi.isEmpty ? 'Set --dart-define=LIVE_API=<server URL> with the server running' : false,
+    skip: _liveApi.isEmpty
+        ? 'Set --dart-define=LIVE_API=<server URL> with the server running'
+        : _stationPassword.isEmpty
+            ? "Set --dart-define=STATION_PASSWORD=<the first station's password>"
+            : false,
     timeout: const Timeout(Duration(minutes: 1)),
   );
 }

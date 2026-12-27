@@ -45,7 +45,7 @@ Future<void> _end(WidgetTester tester, AppSession session) async {
 
 Future<void> _signIn(WidgetTester tester) async {
   await tester.enterText(_field('Email / Username'), 'owner@parco.example');
-  await tester.enterText(_field('Password'), 'demo1234');
+  await tester.enterText(_field('Password'), 'test-password');
   await tester.tap(find.widgetWithText(ElevatedButton, 'Sign In'));
   await tester.pumpAndSettle();
 }
@@ -196,7 +196,7 @@ void main() {
     Future<AppSession> openProfile(WidgetTester tester, FakeApiServer server) async {
       _useTallSurface(tester);
       final session = _serverSession(tester, server);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       await tester.pumpWidget(
         AppSessionScope(session: session, child: const MaterialApp(home: ProfileFlow(navIndex: 0))),
       );
@@ -241,7 +241,7 @@ void main() {
       expect(server.twoStep, isTrue);
       expect(session.isSignedIn, isTrue);
 
-      await tester.enterText(_field('Password'), 'demo1234');
+      await tester.enterText(_field('Password'), 'test-password');
       await tester.tap(find.widgetWithText(OutlinedButton, 'Turn off two-step login'));
       await tester.pumpAndSettle();
       expect(server.twoStep, isFalse);

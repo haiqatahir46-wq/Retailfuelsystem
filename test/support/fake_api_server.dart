@@ -172,7 +172,7 @@ class FakeApiServer {
 
     if (path == '/auth/login') {
       final sent = body();
-      if (sent['password'] != 'demo1234') return json({'error': 'Wrong email or password.'}, 401);
+      if (sent['password'] != 'test-password') return json({'error': 'Wrong email or password.'}, 401);
       // With two-step login on, the right password gets a ticket, no token.
       if (twoStep) return json({'twoStepRequired': true, 'ticket': ticket});
       token = 'secret-token';
@@ -236,7 +236,7 @@ class FakeApiServer {
     }
     if (path == '/auth/two-step/disable') {
       final sent = body();
-      if (sent['password'] != 'demo1234') return json({'error': 'Wrong password.'}, 401);
+      if (sent['password'] != 'test-password') return json({'error': 'Wrong password.'}, 401);
       if (!twoStep) return json({'error': 'Two-step login is already off.'}, 409);
       if (sent['code'] != code) {
         return json({'error': 'Wrong code. Type the 6-digit code your authenticator app shows now.'}, 422);

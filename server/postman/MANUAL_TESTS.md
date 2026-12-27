@@ -33,7 +33,7 @@ cd C:\Flutter\petrolpump_flutter\backend
 .\.venv\Scripts\python.exe -m app.migrate --remove-demo --seed
 ```
 
-It should end with `Demo data ready. Sign in as owner@parco.example / demo1234.` This makes today's sales current and removes rows left by earlier tests. It also changes the ids, so save new ones in Test 6.
+It should end with `Demo data ready. Sign in as …` and the demo login, which comes from `seed/demo.sql` (kept on your PC only, not on GitHub). This makes today's sales current and removes rows left by earlier tests. It also changes the ids, so save new ones in Test 6.
 
 ### A3. Make an environment in Postman
 
@@ -41,11 +41,13 @@ An environment holds values you'd otherwise paste into every request: the server
 
 1. In Postman's left sidebar, click **Environments**, then **+** (Create new environment).
 2. Name it **PARCO Manual**.
-3. Add these nine rows in the **Variable** column. Only `baseUrl` gets a value now:
+3. Add these eleven rows in the **Variable** column. Only `baseUrl`, `demoPassword` and `stationPassword` get a value now:
 
    | Variable | Current value |
    |---|---|
    | `baseUrl` | `http://localhost:8080` |
+   | `demoPassword` | the demo owner's password: the `Sign in as:` line at the top of `seed/demo.sql` on your PC |
+   | `stationPassword` | a station password you choose, at least 8 characters (Test 35 sets it) |
    | `token` | *(leave empty)* |
    | `stationId` | *(leave empty)* |
    | `tankId` | *(leave empty)* |
@@ -112,7 +114,7 @@ Or go to **Environments → PARCO Manual**, paste the value into the **Current v
 - `POST {{baseUrl}}/auth/login`, **Auth:** none
 - **Body:**
   ```json
-  {"email": "owner@parco.example", "password": "demo1234"}
+  {"email": "owner@parco.example", "password": "{{demoPassword}}"}
   ```
 - **Expect:** `200 OK`
   ```json
@@ -423,7 +425,7 @@ These are the requests the station's Arduino (ESP32) sends: it signs in with the
 - `PUT {{baseUrl}}/stations/{{stationId}}/device-password`, **Auth:** token
 - **Body:**
   ```json
-  {"password": "Station-Test-2026"}
+  {"password": "{{stationPassword}}"}
   ```
 - **Expect:** `204 No Content`, with an empty body.
 - ✔ A password shorter than 8 characters gets `422` `{"error":"A station password must be at least 8 characters."}`
@@ -443,7 +445,7 @@ These are the requests the station's Arduino (ESP32) sends: it signs in with the
 - `POST {{baseUrl}}/device/login`, **Auth:** none
 - **Body:**
   ```json
-  {"stationId": "{{stationId}}", "password": "Station-Test-2026"}
+  {"stationId": "{{stationId}}", "password": "{{stationPassword}}"}
   ```
 - **Expect:** `200 OK`
   ```json
@@ -499,7 +501,7 @@ These are the requests the station's Arduino (ESP32) sends: it signs in with the
 
 The same station ID and password also sign **people** in to the app: on the login screen, choose **Station ID**. That sign-in sees **only that station**, and can't do the owner's jobs.
 
-➜ **First:** Test 35 must have set the station's password (`Station-Test-2026`).
+➜ **First:** Test 35 must have set the station's password (`{{stationPassword}}`).
 
 **Test 45: A wrong station password is refused**
 - `POST {{baseUrl}}/auth/station-login`, **Auth:** none
@@ -516,7 +518,7 @@ The same station ID and password also sign **people** in to the app: on the logi
 - `POST {{baseUrl}}/auth/station-login`, **Auth:** none
 - **Body:**
   ```json
-  {"stationId": "{{stationId}}", "password": "Station-Test-2026"}
+  {"stationId": "{{stationId}}", "password": "{{stationPassword}}"}
   ```
 - **Expect:** `200 OK`
   ```json
@@ -798,7 +800,7 @@ From 9 December a stranger who knows an owner's email can't lock the owner out: 
 
 ## Part C: afterwards
 
-These tests add a 100 L order, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password `Station-Test-2026`. You can change it any time from `C:\Flutter\petrolpump_flutter\backend` with `.\.venv\Scripts\python.exe -m app.station_password <station id>`.
+These tests add a 100 L order, *My Test Station*, the account `postman-test1@example.com`, the 25.4 L sale of Test 51 and the log entry of Test 63. Test 35 gives your first station the password in `stationPassword`. You can change it any time from `C:\Flutter\petrolpump_flutter\backend` with `.\.venv\Scripts\python.exe -m app.station_password <station id>`.
 
 To reset everything to fresh demo data, run this:
 

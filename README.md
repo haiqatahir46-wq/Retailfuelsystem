@@ -44,7 +44,7 @@ The app never talks to the databases directly. It only talks to the backend over
    flutter run            # pick a device; Windows desktop or web work for quick checks
    ```
 
-3. **Sign in** with the demo account `owner@parco.example` / `demo1234`. To load the demo data, run `migrate --seed` in the backend.
+3. **Sign in** with your account (Login's **Sign up** makes one). The demo data used for presenting is kept on the owner's PC only, not in this repository.
 
 **Windows desktop builds** need **Developer Mode** on (Settings → For developers → Developer Mode), because three of the app's packages (`shared_preferences`, `qr_flutter`, `flutter_secure_storage`) are plugins, and Flutter links plugins with symlinks. Android, iOS and web builds don't need it.
 

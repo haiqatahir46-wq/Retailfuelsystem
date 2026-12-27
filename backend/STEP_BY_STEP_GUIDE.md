@@ -235,7 +235,7 @@ Choose one:
    .\.venv\Scripts\python.exe -m app.migrate --remove-demo --seed
    ```
 
-   **You should see:** `Demo data removed`, `Demo data ready. Sign in as owner@parco.example / demo1234.` and `Saved forecast networks removed ...`.
+   **You should see:** `Demo data removed`, `Demo data ready. Sign in as …` with the demo login (it comes from `seed\demo.sql`, which stays on your PC and is never put on GitHub), and `Saved forecast networks removed ...`.
 4. Train the forecast and see the new station ids:
 
    ```
@@ -258,7 +258,7 @@ Choose one:
    ```
 
    (Use a station number from step 4.)
-6. Double-click `start_server.bat`, start the app and sign in with `owner@parco.example` / `demo1234`. On the Dashboard, under the sales trend, you see **Next 7 Days (AI Forecast)**: each grade's litres for the week, when each tank goes below its threshold, and the network's error next to the two simple rules.
+6. Double-click `start_server.bat`, start the app and sign in with the demo login from step 3. On the Dashboard, under the sales trend, you see **Next 7 Days (AI Forecast)**: each grade's litres for the week, when each tank goes below its threshold, and the network's error next to the two simple rules.
 
 ## 7. The tests, explained simply
 

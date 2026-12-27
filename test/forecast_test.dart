@@ -150,7 +150,7 @@ void main() {
     test('ApiClient reads the forecast, and the answer for too little history', () async {
       final server = FakeApiServer();
       final api = server.api();
-      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.login(email: 'owner@parco.example', password: 'test-password');
       final forecast = await api.forecast('3');
       expect(forecast.available, isTrue);
       expect(forecast.days, hasLength(7));
@@ -173,7 +173,7 @@ void main() {
     test('the session loads it after the station, keeps it, and forgets it on sign-out', () async {
       final server = FakeApiServer();
       final session = AppSession(api: server.api(), addressStore: MemoryAddressStore(), sessionStore: MemorySessionStore());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       await pumpEventQueue();
       expect(server.requests, contains('GET /stations/3/forecast'));
       expect(session.forecastFor('3')!.grades.first.total, 123969.5);
@@ -186,7 +186,7 @@ void main() {
     test("a forecast that fails doesn't stop the station loading, and shows nothing", () async {
       final server = FakeApiServer()..failForecast = true;
       final session = AppSession(api: server.api(), addressStore: MemoryAddressStore(), sessionStore: MemorySessionStore());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       await pumpEventQueue();
       expect(session.hasDataFor('3'), isTrue);
       expect(session.loadErrorFor('3'), isNull);
@@ -208,7 +208,7 @@ void main() {
       final server = FakeApiServer();
       final session = AppSession(api: server.api(), addressStore: MemoryAddressStore(), sessionStore: MemorySessionStore());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       await tester.pumpWidget(AppSessionScope(session: session, child: const MaterialApp(home: MainTabsFlow())));
       await tester.pumpAndSettle();
 

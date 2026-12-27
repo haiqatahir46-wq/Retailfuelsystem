@@ -16,7 +16,7 @@ void main() {
     test('login keeps the token and sends it with every later request', () async {
       final server = FakeApiServer();
       final api = server.api();
-      final owner = await api.login(email: 'owner@parco.example', password: 'demo1234');
+      final owner = await api.login(email: 'owner@parco.example', password: 'test-password');
       expect(owner!.name, 'Demo Owner');
       expect(owner.email, 'owner@parco.example');
       expect(api.isSignedIn, isTrue);
@@ -55,7 +55,7 @@ void main() {
     test('maps every JSON shape onto the app models', () async {
       final server = FakeApiServer();
       final api = server.api();
-      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.login(email: 'owner@parco.example', password: 'test-password');
 
       final station = (await api.stations()).single;
       expect(station.station.id, '3');
@@ -84,7 +84,7 @@ void main() {
     test('logout ends the session on the server and forgets the token', () async {
       final server = FakeApiServer();
       final api = server.api();
-      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.login(email: 'owner@parco.example', password: 'test-password');
       await api.logout();
       expect(api.isSignedIn, isFalse);
       expect(server.requests.last, 'POST /auth/logout');
@@ -96,7 +96,7 @@ void main() {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
       expect(session.usesServer, isTrue);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
 
       expect(session.owner!.name, 'Demo Owner');
       expect(session.currentStation!.name, 'Amir Filling, Pattoki');
@@ -139,7 +139,7 @@ void main() {
       // Signing out, then in as the owner, is an owner session again.
       session.signOut();
       expect(session.isStationSignIn, isFalse);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(session.isStationSignIn, isFalse);
       session.dispose();
     });
@@ -161,7 +161,7 @@ void main() {
     test('a reorder goes to the server and the tank\'s pending litres and orders are reloaded', () async {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       final tank = session.tanksFor('3').single;
 
       final order = await session.placeReorder(stationId: '3', tank: tank, litres: 3000);
@@ -181,7 +181,7 @@ void main() {
     test('a threshold is saved on the server and the tank reloaded', () async {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(await session.setThreshold('7', 5000), isTrue);
       expect(server.threshold, 5000);
       expect(session.tanksFor('3').single.threshold, 5000);
@@ -192,7 +192,7 @@ void main() {
     test('a station that fails to load reports why, and Retry loads it', () async {
       final server = FakeApiServer()..failStationData = true;
       final session = AppSession(api: server.api());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(session.hasDataFor('3'), isFalse);
       expect(session.loadErrorFor('3'), 'Something went wrong on the server.');
 
@@ -206,7 +206,7 @@ void main() {
     test('signOut forgets everything and ends the server session', () async {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       session.signOut();
       expect(session.isSignedIn, isFalse);
       expect(session.stations, isEmpty);
@@ -220,7 +220,7 @@ void main() {
       final server = FakeApiServer()..secondStation = true;
       final session = AppSession(api: server.api());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(session.currentStationId, '3');
 
       await session.setStationSuspended('3', suspended: true);
@@ -244,7 +244,7 @@ void main() {
         ..statuses['3'] = 'suspended';
       final session = AppSession(api: server.api());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(session.stationById('3')!.status, StationStatus.suspended);
       expect(session.currentStationId, '4');
     });
@@ -254,7 +254,7 @@ void main() {
     test('ApiClient: the password alone gives a ticket, not a session; the code finishes it', () async {
       final server = FakeApiServer()..twoStep = true;
       final api = server.api();
-      expect(await api.login(email: 'owner@parco.example', password: 'demo1234'), isNull);
+      expect(await api.login(email: 'owner@parco.example', password: 'test-password'), isNull);
       expect(api.isSignedIn, isFalse);
       expect(api.awaitingTwoStepCode, isTrue);
 
@@ -278,7 +278,7 @@ void main() {
     test('ApiClient: going back forgets the ticket; a code without one asks for the password again', () async {
       final server = FakeApiServer()..twoStep = true;
       final api = server.api();
-      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.login(email: 'owner@parco.example', password: 'test-password');
       api.cancelTwoStep();
       expect(api.awaitingTwoStepCode, isFalse);
       final sent = server.requests.length;
@@ -292,7 +292,7 @@ void main() {
     test('ApiClient: turning it on takes a code from the phone; turning it off takes the password too', () async {
       final server = FakeApiServer();
       final api = server.api();
-      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.login(email: 'owner@parco.example', password: 'test-password');
       expect(await api.twoStepEnabled(), isFalse);
 
       final setup = await api.startTwoStepSetup();
@@ -311,7 +311,7 @@ void main() {
         throwsA(isA<ApiException>().having((e) => e.message, 'message', 'Wrong password.')),
       );
       expect(api.isSignedIn, isTrue);
-      await api.disableTwoStep(password: 'demo1234', code: FakeApiServer.code);
+      await api.disableTwoStep(password: 'test-password', code: FakeApiServer.code);
       expect(await api.twoStepEnabled(), isFalse);
     });
 
@@ -321,7 +321,7 @@ void main() {
       var notified = 0;
       session.addListener(() => notified++);
 
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(session.isSignedIn, isFalse);
       expect(session.awaitingTwoStepCode, isTrue);
       expect(notified, greaterThan(0));
@@ -343,11 +343,11 @@ void main() {
     test('AppSession: going back, or signing out, forgets a sign-in that waits for its code', () async {
       final server = FakeApiServer()..twoStep = true;
       final session = AppSession(api: server.api());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       session.cancelTwoStep();
       expect(session.awaitingTwoStepCode, isFalse);
 
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       session.signOut();
       expect(session.awaitingTwoStepCode, isFalse);
       session.dispose();
@@ -356,12 +356,12 @@ void main() {
     test("AppSession: the settings go to the server; the demo data has none", () async {
       final server = FakeApiServer();
       final session = AppSession(api: server.api());
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(await session.twoStepEnabled(), isFalse);
       await session.startTwoStepSetup();
       await session.enableTwoStep('123 456');
       expect(server.twoStep, isTrue);
-      await session.disableTwoStep(password: 'demo1234', code: '123456');
+      await session.disableTwoStep(password: 'test-password', code: '123456');
       expect(server.twoStep, isFalse);
       session.dispose();
 
@@ -378,7 +378,7 @@ void main() {
       final api = server.api();
       api.useServerAddress('https://abroad.trycloudflare.com');
       expect(api.baseUrl, 'https://abroad.trycloudflare.com');
-      await api.login(email: 'owner@parco.example', password: 'demo1234');
+      await api.login(email: 'owner@parco.example', password: 'test-password');
       await api.stations();
       expect(server.origins, everyElement('https://abroad.trycloudflare.com'));
 
@@ -396,7 +396,7 @@ void main() {
       await session.loadServerAddress();
       expect(session.serverAddress, 'https://saved.trycloudflare.com');
       expect(session.hasSavedServerAddress, isTrue);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(server.origins.toSet(), {'https://saved.trycloudflare.com'});
       session.dispose();
     });
@@ -432,7 +432,7 @@ void main() {
     test("AppSession: the server can't change while signed in, nor on demo data", () async {
       final store = MemoryAddressStore();
       final session = AppSession(api: FakeApiServer().api(), addressStore: store);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(session.canChangeServer, isFalse);
       expect(await session.setServerAddress('https://other.trycloudflare.com'), isFalse);
       expect(session.serverAddress, 'http://api.test');

@@ -53,7 +53,7 @@ void main() {
     test('the server sends the day the account was made', () async {
       final server = FakeApiServer()..since = '2025-06-15';
       final api = server.api();
-      final owner = await api.login(email: 'owner@parco.example', password: 'demo1234');
+      final owner = await api.login(email: 'owner@parco.example', password: 'test-password');
       expect(owner!.since, DateTime(2025, 6, 15));
     });
 
@@ -62,7 +62,7 @@ void main() {
       final server = FakeApiServer();
       final session = _session(server, MemorySessionStore());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       await tester.pumpWidget(AppSessionScope(session: session, child: const MaterialApp(home: ProfileFlow(navIndex: 0))));
       await tester.pumpAndSettle();
 
@@ -115,7 +115,7 @@ void main() {
       final server = FakeApiServer()..recordedRevenue = true;
       final session = _session(server, MemorySessionStore());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
 
       final today = PeriodSales.sum(session.salesFor('3', SalesReportPeriod.today));
       expect(today.petrolRevenue, 52000); // 1,000 L at the Rs 52 charged, not the app's Rs 50
@@ -138,7 +138,7 @@ void main() {
       final server = FakeApiServer()..recordedRevenue = true;
       final session = _session(server, MemorySessionStore());
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       await tester.pumpWidget(AppSessionScope(session: session, child: const MaterialApp(home: MainTabsFlow())));
       await tester.pumpAndSettle();
       expect(find.text('81,600'), findsWidgets); // Revenue Today, from the server
@@ -153,7 +153,7 @@ void main() {
       final kept = MemorySessionStore();
       final first = _session(server, kept)..keepSignedIn = true;
       addTearDown(first.dispose);
-      await first.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await first.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(kept.kept, (token: 'secret-token', server: 'http://api.test'));
 
       // The app starts again: a new session, the same device.
@@ -173,7 +173,7 @@ void main() {
       final kept = MemorySessionStore((token: 'old-token', server: 'http://api.test'));
       final session = _session(server, kept);
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(kept.kept, isNull);
       expect(await _session(server, kept).resumeSavedSession(), isFalse);
     });
@@ -197,7 +197,7 @@ void main() {
       final kept = MemorySessionStore();
       final first = _session(server, kept)..keepSignedIn = true;
       addTearDown(first.dispose);
-      await first.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await first.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(kept.kept, isNull); // the password alone isn't a sign-in
       await first.signInWithCode(FakeApiServer.code);
       expect(kept.kept?.token, 'secret-token');
@@ -229,7 +229,7 @@ void main() {
       final kept = MemorySessionStore();
       final session = _session(server, kept)..keepSignedIn = true;
       addTearDown(session.dispose);
-      await session.signIn(email: 'owner@parco.example', password: 'demo1234');
+      await session.signIn(email: 'owner@parco.example', password: 'test-password');
       expect(kept.kept, isNotNull);
       session.signOut();
       await Future<void>.delayed(Duration.zero);
@@ -254,7 +254,7 @@ void main() {
       expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isTrue);
 
       await tester.enterText(_field('Email / Username'), 'owner@parco.example');
-      await tester.enterText(_field('Password'), 'demo1234');
+      await tester.enterText(_field('Password'), 'test-password');
       await tester.tap(find.widgetWithText(ElevatedButton, 'Sign In'));
       await tester.pumpAndSettle();
       expect(find.byType(MainTabsFlow), findsOneWidget);
