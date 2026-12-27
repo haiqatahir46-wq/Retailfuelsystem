@@ -27,3 +27,22 @@ class VehicleLogEntry {
     required this.status,
   });
 }
+
+/// What the Logs form's Save Log hands on: one new vehicle log entry for
+/// a nozzle of the current station, before it is stored. The amount isn't
+/// here: the server works it out from the litres and the fuel's price.
+class NewVehicleLog {
+  final DeliveryVehicle vehicle;
+  final String fuelType;
+  final String nozzleId;
+  final double litres;
+  final LogStatus status;
+
+  const NewVehicleLog({
+    required this.vehicle,
+    required this.fuelType,
+    required this.nozzleId,
+    required this.litres,
+    required this.status,
+  });
+}

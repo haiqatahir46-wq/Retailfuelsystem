@@ -149,7 +149,7 @@ class PeriodCard extends StatelessWidget {
               for (final fuel in kFuelGrades)
                 _RevenueValue(
                   name: '$fuel Rev',
-                  value: 'PKR ${formatThousands(sales.litresOf(fuel) * pricePerLitre(fuel))}',
+                  value: 'PKR ${formatThousands(sales.revenueOf(fuel))}',
                 ),
             ],
           ),

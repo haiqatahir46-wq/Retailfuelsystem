@@ -2,12 +2,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:petrolpump_flutter/data/demo_logs.dart';
 import 'package:petrolpump_flutter/data/demo_owner.dart';
 import 'package:petrolpump_flutter/data/demo_sales.dart';
-import 'package:petrolpump_flutter/data/demo_staff.dart';
 import 'package:petrolpump_flutter/data/demo_tanks.dart';
 import 'package:petrolpump_flutter/models/nozzle.dart';
 import 'package:petrolpump_flutter/models/sales.dart';
 import 'package:petrolpump_flutter/models/station.dart';
 import 'package:petrolpump_flutter/models/tank_stock.dart';
+import 'package:petrolpump_flutter/services/api_client.dart';
 import 'package:petrolpump_flutter/state/app_session.dart';
 import 'package:petrolpump_flutter/state/ids.dart';
 
@@ -30,11 +30,10 @@ void main() {
     expect(s.owner, isNull);
     expect(s.stations, isEmpty);
     expect(s.currentStation, isNull);
-    expect(s.staff, isEmpty);
   });
 
   group('signInDemo', () {
-    test('gives the demo owner (with the typed email), stations and staff', () {
+    test('gives the demo owner (with the typed email) and stations', () {
       final s = _demoSession();
       expect(s.isSignedIn, isTrue);
       expect(s.owner!.name, demoOwner.name);
@@ -42,7 +41,6 @@ void main() {
       expect(s.stations.map((st) => st.id), ['station-1', 'station-2']);
       expect(s.currentStation!.id, 'station-1');
       expect(s.currentStation!.name, 'Amir Filling, Pattoki');
-      expect(s.staff.map((m) => m.id), demoStaffMembers.map((m) => m.id));
     });
 
     test('a blank email shows the demo one', () {
@@ -87,6 +85,45 @@ void main() {
       expect(s.nozzlesFor('no-such-station'), isEmpty);
       expect(s.logsFor('no-such-station'), isEmpty);
     });
+
+    test('an owner sign-in is not a station sign-in', () {
+      expect(_demoSession().isStationSignIn, isFalse);
+    });
+  });
+
+  group('signInStation (demo data)', () {
+    test('holds the one station whose ID was typed, with no email', () async {
+      final s = AppSession();
+      await s.signInStation(stationId: ' 2 ', password: 'anything');
+      expect(s.isSignedIn, isTrue);
+      expect(s.isStationSignIn, isTrue);
+      expect(s.stations.map((st) => st.id), ['station-2']);
+      expect(s.currentStationId, 'station-2');
+      expect(s.owner!.name, demoOwner.name);
+      expect(s.owner!.email, isEmpty);
+      expect(s.purchaseOrdersFor('station-2').map((o) => o.poNumber), purchaseOrdersFor('station-2').map((o) => o.poNumber));
+      // The owner's other station is out of reach.
+      expect(s.tanksFor('station-1'), isEmpty);
+      expect(s.salesFor('station-1', SalesReportPeriod.today), isEmpty);
+      s.selectStation('station-1');
+      expect(s.currentStationId, 'station-2');
+    });
+
+    test('the full id and Urdu digits find the station too; an unknown one is the first', () {
+      expect((AppSession()..signInStationDemo(stationId: 'station-2')).currentStationId, 'station-2');
+      expect((AppSession()..signInStationDemo(stationId: '۲')).currentStationId, 'station-2');
+      expect((AppSession()..signInStationDemo(stationId: '34')).currentStationId, 'station-1');
+    });
+
+    test('signing out, then in as the owner, ends the station sign-in', () {
+      final s = AppSession()..signInStationDemo(stationId: '2');
+      s.signOut();
+      expect(s.isStationSignIn, isFalse);
+      expect(s.isSignedIn, isFalse);
+      s.signInDemo(email: 'owner@example.com');
+      expect(s.isStationSignIn, isFalse);
+      expect(s.stations, hasLength(2));
+    });
   });
 
   group('signUp', () {
@@ -130,8 +167,6 @@ void main() {
       expect(s.purchaseOrdersFor('station-1'), isEmpty);
       expect(s.salesFor('station-1', SalesReportPeriod.today), isEmpty);
     });
-
-    test('staff starts empty', () async => expect((await _signedUp()).staff, isEmpty));
 
     test('the station count is clamped', () async {
       expect((await _signedUp(count: 999999999)).stations, hasLength(Station.maxSignupStations));
@@ -207,14 +242,63 @@ void main() {
     });
   });
 
-  test('addStaff persists, with a fresh id', () async {
-    final s = _demoSession();
-    final before = s.staff.length;
-    final added = (await s.addStaff(name: ' Ali Raza ', role: 'Attendant', phone: '0300-0000000'))!;
-    expect(s.staff, hasLength(before + 1));
-    expect(s.staff.last.name, 'Ali Raza');
-    expect(s.staff.map((m) => m.id).toSet(), hasLength(before + 1));
-    expect(s.staff.last.id, added.id);
+  group('suspending a station', () {
+    test('a suspended station stays listed with its data, and can be made active again', () async {
+      final s = _demoSession();
+      final orders = s.purchaseOrdersFor('station-2').length;
+      await s.setStationSuspended('station-2', suspended: true);
+      expect(s.stationById('station-2')!.status, StationStatus.suspended);
+      expect(s.stations, hasLength(2));
+      expect(s.purchaseOrdersFor('station-2'), hasLength(orders)); // its history stays
+      expect(s.currentStationId, 'station-1');
+
+      await s.setStationSuspended('station-2', suspended: false);
+      expect(s.stationById('station-2')!.status, StationStatus.active);
+    });
+
+    test("a suspended station can't be selected", () async {
+      final s = _demoSession();
+      await s.setStationSuspended('station-2', suspended: true);
+      s.selectStation('station-2');
+      expect(s.currentStationId, 'station-1');
+    });
+
+    test('suspending the current station switches to one that is not suspended', () async {
+      final s = _demoSession();
+      await s.setStationSuspended('station-1', suspended: true);
+      expect(s.currentStationId, 'station-2');
+    });
+
+    test("the last station that isn't suspended is refused, and says why", () async {
+      final s = _demoSession();
+      await s.setStationSuspended('station-2', suspended: true);
+      const message = "You can't suspend all your stations. Keep at least one active.";
+      expect(s.suspendRefusal('station-1'), message);
+      await expectLater(
+        s.setStationSuspended('station-1', suspended: true),
+        throwsA(isA<ApiException>().having((e) => e.message, 'message', message)),
+      );
+      expect(s.stationById('station-1')!.isSuspended, isFalse);
+      expect(s.suspendRefusal('station-2'), isNull); // already suspended: nothing to refuse
+    });
+
+    test("a station still being set up can't be suspended", () async {
+      final s = await _signedUp(count: 2); // the second is pending
+      final pending = s.stations[1];
+      expect(pending.status, StationStatus.pending);
+      expect(s.suspendRefusal(pending.id), "This station isn't set up yet, so it can't be suspended or made active.");
+      await expectLater(s.setStationSuspended(pending.id, suspended: true), throwsA(isA<ApiException>()));
+      expect(s.stationById(pending.id)!.status, StationStatus.pending);
+    });
+
+    test('an unknown station, or one already in that state, changes nothing', () async {
+      final s = _demoSession();
+      var notified = 0;
+      s.addListener(() => notified++);
+      await s.setStationSuspended('no-such-station', suspended: true);
+      await s.setStationSuspended('station-2', suspended: false); // already active
+      expect(notified, 0);
+    });
   });
 
   group('setThreshold', () {
@@ -341,7 +425,6 @@ void main() {
 
   test('signOut clears everything', () async {
     final s = _demoSession();
-    await s.addStaff(name: 'A', role: 'Attendant', phone: '1');
     await s.setThreshold('station-1-petrol', 5000);
     await s.placeReorder(stationId: 'station-1', tank: s.tanksFor('station-1').first, litres: 100);
     expect(s.purchaseOrdersFor('station-1'), hasLength(purchaseOrdersFor('station-1').length + 1));
@@ -350,7 +433,6 @@ void main() {
     expect(s.owner, isNull);
     expect(s.stations, isEmpty);
     expect(s.currentStation, isNull);
-    expect(s.staff, isEmpty);
     expect(s.tanksFor('station-1'), isEmpty);
 
     // A fresh sign-in starts clean: no threshold or order carried over.
@@ -367,11 +449,10 @@ void main() {
     s.selectStation('station-2');
     await s.addStation(name: 'N', location: '', nozzleCounts: const {}, capacities: const {});
     await s.updateStationLocation('station-2', 'Somewhere');
-    await s.addStaff(name: 'A', role: 'Attendant', phone: '1');
     await s.setThreshold('station-2-petrol', 100);
     await s.placeReorder(stationId: 'station-2', tank: s.tanksFor('station-2').first, litres: 100);
     s.signOut();
-    expect(calls, 8);
+    expect(calls, 7);
   });
 
   test('demo mode: no server, so signIn is the demo account and data needs no loading', () async {

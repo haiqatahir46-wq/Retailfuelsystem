@@ -5,17 +5,18 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/delivery_vehicle.dart';
+import '../models/forecast.dart';
 import '../models/log_entry.dart';
 import '../models/nozzle.dart';
 import '../models/owner.dart';
 import '../models/sales.dart';
-import '../models/staff.dart';
 import '../models/station.dart';
 import '../models/tank_stock.dart';
 
-/// Where the API server (the server/ folder) listens. Override it with
+/// Where the API server listens. Override it with
 /// `--dart-define=API_BASE_URL=http://192.168.1.20:8080`, e.g. for a real
-/// phone on the same Wi-Fi as the PC running the server.
+/// phone on the same Wi-Fi as the PC running the server. An address typed
+/// on the login screen ("Server address") comes before both.
 const kApiBaseUrlOverride = String.fromEnvironment('API_BASE_URL');
 
 /// The server on this PC: the Android emulator reaches the PC's localhost
@@ -59,25 +60,120 @@ class ApiTanks {
   const ApiTanks(this.tanks, this.pendingLitres);
 }
 
+/// What turning two-step login on starts with: the secret the owner's
+/// authenticator app learns, as text and as the otpauth:// link its QR code
+/// holds.
+class TwoStepSetup {
+  final String secret;
+  final String otpauthUri;
+
+  const TwoStepSetup({required this.secret, required this.otpauthUri});
+}
+
 /// Talks to the PARCO Fuel System API over HTTP and turns its JSON into the
 /// app's models. Holds the signed-in owner's token (sent as a bearer token
 /// with every request) for as long as the app runs.
 class ApiClient {
   ApiClient({http.Client? client, String? baseUrl, this.timeout = const Duration(seconds: 15)})
       : _client = client ?? http.Client(),
-        baseUrl = baseUrl ?? defaultApiBaseUrl();
+        _baseUrl = baseUrl ?? defaultApiBaseUrl();
 
   final http.Client _client;
-  final String baseUrl;
+  String _baseUrl;
   final Duration timeout;
   String? _token;
 
+  /// A correct password waiting for its two-step code (see [loginWithCode]).
+  String? _twoStepTicket;
+
+  String get baseUrl => _baseUrl;
   bool get isSignedIn => _token != null;
+
+  /// The signed-in session's token, for Remember me to keep on the device
+  /// (see SessionStore); null when no one is signed in.
+  String? get sessionToken => _token;
+
+  /// Picks up a session kept on this device by Remember me. [me] then shows
+  /// whether the server still knows it.
+  void resumeSession(String token) {
+    _token = token;
+    _twoStepTicket = null;
+  }
+
+  /// Drops a kept session that didn't work, without asking the server.
+  void forgetSession() => _token = null;
+
+  /// Who this session belongs to, and for a station sign-in, which station.
+  Future<({Owner owner, String? stationId})> me() async {
+    final json = _map(await _send('GET', '/me'));
+    final station = json['stationId'];
+    return (owner: _owner(json), stationId: station is String ? station : null);
+  }
+
+  /// Whether the owner's password was right and the server now waits for
+  /// the code from their authenticator app.
+  bool get awaitingTwoStepCode => _twoStepTicket != null;
+
+  /// Points the app at another server, such as the https:// address of the
+  /// PARCO server's secure tunnel, or back to the default with null. A
+  /// session belongs to one server, so this is for when no one is signed in.
+  void useServerAddress(String? address) {
+    _baseUrl = address ?? defaultApiBaseUrl();
+    _twoStepTicket = null;
+  }
 
   // ---- Account ----------------------------------------------------------------
 
-  Future<Owner> login({required String email, required String password}) async {
-    final body = await _send('POST', '/auth/login', body: {'email': email, 'password': password});
+  /// Signs in with the owner's email and password. Null when the owner has
+  /// two-step login on: the session then starts with [loginWithCode].
+  Future<Owner?> login({required String email, required String password}) async {
+    _twoStepTicket = null;
+    final json = _map(await _send('POST', '/auth/login', body: {'email': email, 'password': password}));
+    if (json['twoStepRequired'] == true) {
+      final ticket = json['ticket'];
+      if (ticket is! String || ticket.isEmpty) throw const ApiException(_unexpected);
+      _twoStepTicket = ticket;
+      return null;
+    }
+    return _startSession(json);
+  }
+
+  /// The second step of signing in: the 6-digit [code] from the owner's
+  /// authenticator app. A wrong code throws, and another code can be tried.
+  Future<Owner> loginWithCode(String code) async {
+    final ticket = _twoStepTicket;
+    if (ticket == null) throw const ApiException(_signInAgain);
+    final body = await _send('POST', '/auth/login/two-step', body: {'ticket': ticket, 'code': code});
+    _twoStepTicket = null;
+    return _startSession(body);
+  }
+
+  /// Forgets a sign-in that was waiting for its code (the owner went back).
+  void cancelTwoStep() => _twoStepTicket = null;
+
+  /// Whether the signed-in owner has two-step login on.
+  Future<bool> twoStepEnabled() async => _map(await _send('GET', '/me'))['twoStep'] == true;
+
+  Future<TwoStepSetup> startTwoStepSetup() async {
+    final json = _map(await _send('POST', '/auth/two-step/setup'));
+    return TwoStepSetup(secret: _string(json['secret']), otpauthUri: _string(json['otpauthUri']));
+  }
+
+  /// Turns two-step login on, once [code] shows the phone has the secret.
+  Future<void> enableTwoStep(String code) async {
+    await _send('POST', '/auth/two-step/enable', body: {'code': code});
+  }
+
+  Future<void> disableTwoStep({required String password, required String code}) async {
+    await _send('POST', '/auth/two-step/disable', body: {'password': password, 'code': code});
+  }
+
+  /// Signs in with a station's own id and password (the one its owner set,
+  /// which its device uses too). The server then shows this session that
+  /// station only, and refuses the owner-only changes. The owner comes back
+  /// without an email: whoever has the station's password needn't see it.
+  Future<Owner> stationLogin({required String stationId, required String password}) async {
+    final body = await _send('POST', '/auth/station-login', body: {'stationId': stationId, 'password': password});
     return _startSession(body);
   }
 
@@ -101,6 +197,7 @@ class ApiClient {
     final token = json['token'];
     if (token is! String || token.isEmpty) throw const ApiException(_unexpected);
     _token = token;
+    _twoStepTicket = null;
     return _owner(json['owner']);
   }
 
@@ -121,7 +218,6 @@ class ApiClient {
 
   Future<List<ApiStation>> stations() async => _list(await _send('GET', '/stations')).map(_station).toList();
 
-  Future<List<StaffMember>> staff() async => _list(await _send('GET', '/staff')).map(_staffMember).toList();
 
   Future<List<PeriodSales>> sales(String stationId, SalesReportPeriod period) async {
     final rows = _list(await _send('GET', '/stations/${_path(stationId)}/sales?period=${period.name}'));
@@ -132,6 +228,10 @@ class ApiClient {
           petrolL: _number(row['petrolL']),
           dieselL: _number(row['dieselL']),
           octaneL: _number(row['octaneL']),
+          // What the sales took, each at the price charged (see PeriodSales).
+          petrolRs: _numberOrNull(row['petrolRevenue']),
+          dieselRs: _numberOrNull(row['dieselRevenue']),
+          octaneRs: _numberOrNull(row['octaneRevenue']),
         ),
     ];
   }
@@ -147,6 +247,11 @@ class ApiClient {
 
   Future<List<VehicleLogEntry>> vehicleLogs(String stationId) async =>
       _list(await _send('GET', '/stations/${_path(stationId)}/vehicle-logs')).map(_logEntry).toList();
+
+  /// The station's sales forecast. The first one of a day can take the
+  /// server a few seconds: it trains its neural network then.
+  Future<SalesForecast> forecast(String stationId) async =>
+      _forecast(_map(await _send('GET', '/stations/${_path(stationId)}/forecast')));
 
   // ---- Changes --------------------------------------------------------------
 
@@ -167,8 +272,24 @@ class ApiClient {
   Future<ApiStation> updateStationLocation(String stationId, String location) async =>
       _station(await _send('PATCH', '/stations/${_path(stationId)}', body: {'location': location}));
 
-  Future<StaffMember> addStaff({required String name, required String role, required String phone}) async =>
-      _staffMember(await _send('POST', '/staff', body: {'name': name, 'role': role, 'phone': phone}));
+  /// Suspends a station its owner sold, or makes it active again. The
+  /// server refuses a station still being set up, and the owner's last
+  /// station that isn't suspended.
+  Future<ApiStation> setStationSuspended(String stationId, {required bool suspended}) async =>
+      _station(await _send('PATCH', '/stations/${_path(stationId)}', body: {
+        'status': suspended ? 'suspended' : 'active',
+      }));
+
+  /// The Logs tab's Save Log. The server checks that the nozzle is the
+  /// station's and pumps that fuel, and works out the amount itself.
+  Future<VehicleLogEntry> addVehicleLog(String stationId, NewVehicleLog log) async =>
+      _logEntry(await _send('POST', '/stations/${_path(stationId)}/vehicle-logs', body: {
+        'vehicle': log.vehicle == DeliveryVehicle.self ? 'self' : 'carriage',
+        'fuelType': log.fuelType,
+        'nozzleId': log.nozzleId,
+        'litres': log.litres,
+        'status': log.status == LogStatus.pending ? 'pending' : 'completed',
+      }));
 
   Future<void> setThreshold(String tankId, double litres) async {
     await _send('PUT', '/tanks/${_path(tankId)}/threshold', body: {'litres': litres});
@@ -187,11 +308,12 @@ class ApiClient {
   static const _unreachable = "Can't reach the server. Check that it is running, then try again.";
   static const _tooSlow = 'The server took too long to answer. Try again.';
   static const _unexpected = 'The server sent an unexpected reply.';
+  static const _signInAgain = 'This sign-in has expired. Enter your email and password again.';
 
   /// Sends one request and returns its decoded JSON body (null for 204).
   /// Every failure becomes an [ApiException] with a user-safe message.
   Future<Object?> _send(String method, String path, {Map<String, Object?>? body}) async {
-    final request = http.Request(method, Uri.parse('$baseUrl$path'));
+    final request = http.Request(method, Uri.parse('$_baseUrl$path'));
     if (_token != null) request.headers['authorization'] = 'Bearer $_token';
     if (body != null) {
       request.headers['content-type'] = 'application/json';
@@ -223,7 +345,7 @@ class ApiClient {
 
     // The server's errors are {"error": "<sentence safe to show>"}.
     final message = decoded is Map && decoded['error'] is String ? decoded['error'] as String : null;
-    if (response.statusCode == 401 && _token != null && path != '/auth/login') {
+    if (response.statusCode == 401 && _token != null && path != '/auth/login' && path != '/auth/station-login') {
       throw ApiException(message ?? 'Your session has expired. Please sign in again.', status: 401);
     }
     throw ApiException(message ?? 'Something went wrong on the server (HTTP ${response.statusCode}).',
@@ -252,9 +374,69 @@ class ApiClient {
     return parsed?.toLocal() ?? (throw const ApiException(_unexpected));
   }
 
+  /// A calendar day ("2026-12-27"), as a local date with no time.
+  static DateTime _day(Object? value) {
+    final parsed = DateTime.tryParse(_string(value));
+    return parsed == null ? throw const ApiException(_unexpected) : DateTime(parsed.year, parsed.month, parsed.day);
+  }
+
+  static int _whole(Object? value) => _number(value).toInt();
+
+  static SalesForecast _forecast(Map<String, Object?> m) {
+    if (m['available'] != true) {
+      final reason = m['reason'];
+      return SalesForecast.unavailable(reason is String && reason.isNotEmpty ? reason : 'No forecast yet.');
+    }
+    final model = _map(m['model']);
+    final error = model['testError'];
+    return SalesForecast(
+      days: List.unmodifiable(_list(m['days']).map(_day)),
+      model: ForecastModelInfo(
+        trainedFor: _day(model['trainedFor']),
+        hiddenNeurons: _whole(model['hiddenNeurons']),
+        parameters: _whole(model['parameters']),
+        trainSamples: _whole(model['trainSamples']),
+        testSamples: _whole(model['testSamples']),
+        epochs: _whole(model['epochs']),
+        testError: error == null
+            ? null
+            : ForecastErrors(
+                network: _number(_map(error)['network']),
+                lastWeek: _number(_map(error)['lastWeek']),
+                average: _number(_map(error)['average']),
+              ),
+      ),
+      grades: List.unmodifiable([
+        for (final g in _list(m['products']).map(_map))
+          GradeForecast(
+            fuelName: _string(g['fuelName']),
+            litres: g['litres'] == null ? null : List<double>.unmodifiable(_list(g['litres']).map(_number)),
+            reason: g['reason'] is String ? g['reason'] as String : null,
+          ),
+      ]),
+      tanks: List.unmodifiable([
+        for (final t in _list(m['tanks']).map(_map))
+          TankOutlook(
+            tankId: _string(t['tankId']),
+            fuelName: _string(t['fuelName']),
+            currentVolume: _number(t['currentVolume']),
+            threshold: _number(t['threshold']),
+            alreadyBelow: t['alreadyBelow'] == true,
+            belowOn: t['belowThresholdOn'] == null ? null : _day(t['belowThresholdOn']),
+            known: t['known'] == true,
+          ),
+      ]),
+    );
+  }
+
   static Owner _owner(Object? json) {
     final m = _map(json);
-    return Owner(name: _string(m['name']), email: _string(m['email']));
+    final since = m['since'];
+    return Owner(
+      name: _string(m['name']),
+      email: _string(m['email']),
+      since: since is String ? DateTime.tryParse(since) : null,
+    );
   }
 
   static ApiStation _station(Object? json) {
@@ -266,7 +448,11 @@ class ApiClient {
         id: id,
         name: _string(m['name']),
         location: m['location'] is String ? m['location'] as String : '',
-        status: m['status'] == 'pending' ? StationStatus.pending : StationStatus.active,
+        status: switch (m['status']) {
+          'pending' => StationStatus.pending,
+          'suspended' => StationStatus.suspended,
+          _ => StationStatus.active,
+        },
         tanks: [
           for (final t in tanks.tanks)
             TankConfig(id: t.id, fuelName: t.fuelName, capacity: t.capacity, threshold: t.threshold),
@@ -333,17 +519,6 @@ class ApiClient {
       fuelType: _string(m['fuelType']),
       litres: _numberOrNull(m['litres']),
       status: m['status'] == 'completed' ? LogStatus.completed : LogStatus.pending,
-    );
-  }
-
-  static StaffMember _staffMember(Object? json) {
-    final m = _map(json);
-    return StaffMember(
-      id: _string(m['id']),
-      name: _string(m['name']),
-      role: _string(m['role']),
-      phone: m['phone'] is String ? m['phone'] as String : '',
-      status: m['status'] == 'on_leave' ? StaffStatus.onLeave : StaffStatus.active,
     );
   }
 }

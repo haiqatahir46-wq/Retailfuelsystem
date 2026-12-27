@@ -13,7 +13,7 @@ const List<AppBottomNavItem> kAppNavItems = [
   AppBottomNavItem(icon: Icons.local_gas_station_outlined, label: 'Nozzles'),
   AppBottomNavItem(icon: Icons.water_drop_outlined, label: 'Tanks'),
   AppBottomNavItem(icon: Icons.inventory_2_outlined, label: 'Stock'),
-  AppBottomNavItem(icon: Icons.receipt_long_outlined, label: 'Logs'),
+  AppBottomNavItem(icon: Icons.add_business_outlined, label: 'Add Station'),
 ];
 
 /// Each tab's index in [kAppNavItems]. A tab screen passes its own fixed
@@ -25,7 +25,7 @@ abstract final class AppTab {
   static const nozzles = 1;
   static const tanks = 2;
   static const stock = 3;
-  static const logs = 4;
+  static const addStation = 4;
 }
 
 /// Bottom navigation bar matching the PARCO app reference: off-white/white

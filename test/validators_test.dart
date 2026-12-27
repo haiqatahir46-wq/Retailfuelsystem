@@ -2,6 +2,71 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:petrolpump_flutter/utils/validators.dart';
 
 void main() {
+  group('two-step code', () {
+    test('cleanTwoStepCode drops spaces and makes Urdu / Arabic-Indic digits plain', () {
+      expect(cleanTwoStepCode(' 123 456 '), '123456');
+      expect(cleanTwoStepCode('۱۲۳۴۵۶'), '123456');
+      expect(cleanTwoStepCode('١٢٣ ٤٥٦'), '123456');
+    });
+
+    test('Validators.twoStepCode wants exactly 6 digits', () {
+      final validate = Validators.twoStepCode();
+      expect(validate('123456'), isNull);
+      expect(validate('123 456'), isNull);
+      expect(validate('۱۲۳۴۵۶'), isNull);
+      expect(validate(''), 'Enter the 6-digit code');
+      expect(validate('   '), 'Enter the 6-digit code');
+      expect(validate(null), 'Enter the 6-digit code');
+      for (final wrong in ['12345', '1234567', '12345a', '12-345', '１２３４５６']) {
+        expect(validate(wrong), 'The code is 6 digits, e.g. 123456', reason: wrong);
+      }
+    });
+  });
+
+  test('cleanCnic writes a 13-digit CNIC the one usual way', () {
+    expect(cleanCnic('3520276543219'), '35202-7654321-9');
+    expect(cleanCnic(' 35202 7654321 9 '), '35202-7654321-9');
+    expect(cleanCnic('35202-7654321-9'), '35202-7654321-9');
+    expect(cleanCnic('۳۵۲۰۲-۷۶۵۴۳۲۱-۹'), '35202-7654321-9');
+    expect(cleanCnic('   '), '');
+    expect(cleanCnic(' 12345 '), '12345'); // not a CNIC: left for the server to refuse
+  });
+
+  group('server address', () {
+    test('normaliseServerAddress keeps scheme, host and port, tidied', () {
+      expect(normaliseServerAddress('https://name.trycloudflare.com'), 'https://name.trycloudflare.com');
+      expect(normaliseServerAddress('  https://Name.TryCloudflare.com/  '), 'https://name.trycloudflare.com');
+      expect(normaliseServerAddress('http://192.168.1.20:8080'), 'http://192.168.1.20:8080');
+      expect(normaliseServerAddress('http://[::1]:8080'), 'http://[::1]:8080');
+    });
+
+    test('normaliseServerAddress refuses anything that is not just an address', () {
+      for (final wrong in [
+        '',
+        'name.trycloudflare.com',
+        'ftp://name.trycloudflare.com',
+        'https://',
+        'https://name.trycloudflare.com/stations',
+        'https://name.trycloudflare.com?x=1',
+        'https://name.trycloudflare.com#top',
+        'https://user:pw@name.trycloudflare.com',
+      ]) {
+        expect(normaliseServerAddress(wrong), isNull, reason: wrong);
+      }
+    });
+
+    test('Validators.serverAddress says what to fix', () {
+      final validate = Validators.serverAddress();
+      expect(validate('https://name.trycloudflare.com'), isNull);
+      expect(validate(''), 'Enter the server address');
+      expect(validate('name.trycloudflare.com'), 'Start the address with https://');
+      expect(
+        validate('https://name.trycloudflare.com/stations'),
+        'Enter just the address, e.g. https://name.trycloudflare.com',
+      );
+    });
+  });
+
   group('parseNumber', () {
     test('reads plain and decimal numbers', () {
       expect(parseNumber('5000'), 5000);
@@ -210,6 +275,18 @@ void main() {
     expect(v('35202-1234567'), isNotNull);
     expect(v('35202-1234567-12'), isNotNull);
     expect(v('3520A-1234567-1'), isNotNull);
+  });
+
+  test('stationId is a required whole number; Urdu digits count', () {
+    final v = Validators.stationId();
+    expect(v(''), 'Enter your station ID');
+    expect(v('   '), 'Enter your station ID');
+    expect(v('34'), isNull);
+    expect(v(' 34 '), isNull);
+    expect(v('۳۴'), isNull); // ۳۴
+    for (final bad in ['abc', '3 4', '34.5', '-34', '3,4', 'station-1', '1234567890123456789']) {
+      expect(v(bad), 'A station ID is a number, e.g. 34', reason: bad);
+    }
   });
 
   test('phone needs 10 to 13 digits, or + / 00 and an international number', () {

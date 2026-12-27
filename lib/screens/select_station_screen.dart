@@ -8,12 +8,16 @@ import '../theme/app_colors.dart';
 /// that changes the location - not a status pill. The selected station is
 /// filled brand-red, others sit on plain cards. The search matches names
 /// and locations.
+///
+/// A null [onEditStation] or [onAddStation] hides the pencils or the
+/// "+ Add Station" button: someone signed in with a station's ID can't do
+/// either.
 class SelectStationScreen extends StatefulWidget {
   final List<Station> stations;
   final String selectedStationId;
   final ValueChanged<String> onStationSelected;
-  final ValueChanged<Station> onEditStation;
-  final VoidCallback onAddStation;
+  final ValueChanged<Station>? onEditStation;
+  final VoidCallback? onAddStation;
   final VoidCallback? onBack;
 
   @override
@@ -24,8 +28,8 @@ class SelectStationScreen extends StatefulWidget {
     required this.stations,
     required this.selectedStationId,
     required this.onStationSelected,
-    required this.onEditStation,
-    required this.onAddStation,
+    this.onEditStation,
+    this.onAddStation,
     this.onBack,
   });
 }
@@ -112,13 +116,14 @@ class _SelectStationScreenState extends State<SelectStationScreen> {
               itemBuilder: (context, i) {
                 final station = visible[i];
                 final selected = station.id == widget.selectedStationId;
+                final edit = widget.onEditStation;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: _StationRow(
                     station: station,
                     selected: selected,
                     onTap: () => widget.onStationSelected(station.id),
-                    onEdit: () => widget.onEditStation(station),
+                    onEdit: edit == null ? null : () => edit(station),
                   ),
                 );
               },
@@ -126,28 +131,30 @@ class _SelectStationScreenState extends State<SelectStationScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: SafeArea(
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-          decoration: const BoxDecoration(
-            color: AppColors.cardBackground,
-            border: Border(top: BorderSide(color: AppColors.borderDivider)),
-          ),
-          child: OutlinedButton(
-            onPressed: widget.onAddStation,
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(52),
-              foregroundColor: AppColors.brandRed,
-              side: const BorderSide(color: AppColors.brandRed, width: 1.5, style: BorderStyle.solid),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      bottomNavigationBar: widget.onAddStation == null
+          ? null
+          : SafeArea(
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                decoration: const BoxDecoration(
+                  color: AppColors.cardBackground,
+                  border: Border(top: BorderSide(color: AppColors.borderDivider)),
+                ),
+                child: OutlinedButton(
+                  onPressed: widget.onAddStation,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(52),
+                    foregroundColor: AppColors.brandRed,
+                    side: const BorderSide(color: AppColors.brandRed, width: 1.5, style: BorderStyle.solid),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  child: const Text(
+                    '+ Add Station',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
             ),
-            child: const Text(
-              '+ Add Station',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -156,7 +163,7 @@ class _StationRow extends StatelessWidget {
   final Station station;
   final bool selected;
   final VoidCallback onTap;
-  final VoidCallback onEdit;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -215,26 +222,27 @@ class _StationRow extends StatelessWidget {
             // The same 36dp circle as before, inside a 48dp tap target
             // (the recommended minimum) so it is easy to hit; the tooltip
             // names it for a screen reader too.
-            Tooltip(
-              message: 'Edit location',
-              child: Material(
-                type: MaterialType.transparency,
-                child: InkResponse(
-                  onTap: onEdit,
-                  radius: 24,
-                  child: SizedBox.square(
-                    dimension: 48,
-                    child: Center(
-                      child: Ink(
-                        padding: const EdgeInsets.all(9),
-                        decoration: BoxDecoration(color: actionBg, shape: BoxShape.circle),
-                        child: Icon(Icons.edit_outlined, color: actionColor, size: 18),
+            if (onEdit != null)
+              Tooltip(
+                message: 'Edit location',
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkResponse(
+                    onTap: onEdit,
+                    radius: 24,
+                    child: SizedBox.square(
+                      dimension: 48,
+                      child: Center(
+                        child: Ink(
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(color: actionBg, shape: BoxShape.circle),
+                          child: Icon(Icons.edit_outlined, color: actionColor, size: 18),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
           ],
         ),
       ),
@@ -245,6 +253,6 @@ class _StationRow extends StatelessWidget {
     required this.station,
     required this.selected,
     required this.onTap,
-    required this.onEdit,
+    this.onEdit,
   });
 }

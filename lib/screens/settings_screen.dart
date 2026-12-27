@@ -3,31 +3,15 @@ import '../theme/app_colors.dart';
 import '../theme/app_decorations.dart';
 
 /// Opened from the drawer's "Settings" entry (on Dashboard and Stock). Kept
-/// small and honest about what the app can actually do right now - two
-/// notification toggles, "Low-stock alerts" and "Daily sales summary"
-/// (held in local state; wire them to real push-notification preferences
-/// once a backend exists), the app version and Log Out, rather than
-/// switches for features (like a dark theme) that don't exist elsewhere in
-/// the app.
-class SettingsScreen extends StatefulWidget {
+/// honest about what the app can actually do right now: the app version
+/// and Log Out. (Notification switches come back once the app can send
+/// notifications; switches that change nothing would mislead an owner.)
+class SettingsScreen extends StatelessWidget {
   final String appVersion;
   final VoidCallback? onBack;
   final VoidCallback? onLogout;
 
-  @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
-
-  const SettingsScreen({
-    super.key,
-    this.appVersion = '1.0.0',
-    this.onBack,
-    this.onLogout,
-  });
-}
-
-class _SettingsScreenState extends State<SettingsScreen> {
-  bool _lowStockAlerts = true;
-  bool _dailySummary = true;
+  const SettingsScreen({super.key, this.appVersion = '1.0.0', this.onBack, this.onLogout});
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-          onPressed: widget.onBack,
+          onPressed: onBack,
         ),
         title: const Text(
           'Settings',
@@ -55,39 +39,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         children: [
           const Text(
-            'NOTIFICATIONS',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 0.5, color: AppColors.secondaryText),
-          ),
-          const SizedBox(height: 10),
-          _SettingsCard(
-            children: [
-              _SwitchRow(
-                label: 'Low-stock alerts',
-                value: _lowStockAlerts,
-                onChanged: (v) => setState(() => _lowStockAlerts = v),
-              ),
-              const Divider(height: 1, color: AppColors.borderDivider),
-              _SwitchRow(
-                label: 'Daily sales summary',
-                value: _dailySummary,
-                onChanged: (v) => setState(() => _dailySummary = v),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          const Text(
             'ABOUT',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 0.5, color: AppColors.secondaryText),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.5,
+              color: AppColors.secondaryText,
+            ),
           ),
           const SizedBox(height: 10),
           _SettingsCard(
-            children: [
-              _InfoRow(label: 'App version', value: widget.appVersion),
-            ],
+            children: [_InfoRow(label: 'App version', value: appVersion)],
           ),
           const SizedBox(height: 28),
           OutlinedButton.icon(
-            onPressed: widget.onLogout,
+            onPressed: onLogout,
             icon: const Icon(Icons.logout, size: 18),
             label: const Text('Log Out'),
             style: OutlinedButton.styleFrom(
@@ -120,32 +86,6 @@ class _SettingsCard extends StatelessWidget {
   }
 
   const _SettingsCard({required this.children});
-}
-
-class _SwitchRow extends StatelessWidget {
-  final String label;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: AppColors.primaryText),
-            ),
-          ),
-          Switch(value: value, onChanged: onChanged, activeThumbColor: AppColors.brandRed),
-        ],
-      ),
-    );
-  }
-
-  const _SwitchRow({required this.label, required this.value, required this.onChanged});
 }
 
 class _InfoRow extends StatelessWidget {

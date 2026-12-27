@@ -1,6 +1,6 @@
 var _counter = 0;
 
-/// A new id for something created in the app (a station, a staff member),
+/// A new id for something created in the app (a station, an order),
 /// e.g. `newId('station')` -> 'station-MG7K2Q1X-3'. Purchase orders get a
 /// human-readable number from [nextPoNumber] instead.
 ///

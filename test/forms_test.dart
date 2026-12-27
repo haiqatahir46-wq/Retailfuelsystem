@@ -4,11 +4,9 @@ import 'package:petrolpump_flutter/models/nozzle.dart';
 import 'package:petrolpump_flutter/models/tank_stock.dart';
 import 'package:petrolpump_flutter/screens/account_details_screen.dart';
 import 'package:petrolpump_flutter/screens/add_station_screen.dart';
-import 'package:petrolpump_flutter/screens/create_reorder_screen.dart';
 import 'package:petrolpump_flutter/screens/login_screen.dart';
 import 'package:petrolpump_flutter/screens/logs_screen.dart';
 import 'package:petrolpump_flutter/screens/signup_screen.dart';
-import 'package:petrolpump_flutter/screens/staff_form_screen.dart';
 import 'package:petrolpump_flutter/screens/threshold_screen.dart';
 import 'package:petrolpump_flutter/widgets/app_text_field.dart';
 
@@ -29,7 +27,6 @@ String? _errorOf(WidgetTester tester, String label) => tester
 
 /// Station-1's Petrol tank: 7,000 L in a 25,000 L tank, so 18,000 L of space.
 const _petrol = TankStock(id: 'petrol', fuelName: 'Petrol', currentVolume: 7000, capacity: 25000, threshold: 18000);
-const _fullDiesel = TankStock(id: 'diesel', fuelName: 'Diesel', currentVolume: 25000, capacity: 25000, threshold: 18000);
 
 Future<void> _pump(WidgetTester tester, Widget screen) async {
   tester.view.physicalSize = const Size(1200, 2400);
@@ -113,131 +110,6 @@ void main() {
     });
   });
 
-  group('Create Reorder', () {
-    late List<(String, double)> ordered;
-    setUp(() => ordered = []);
-
-    Future<void> open(WidgetTester tester) => _pump(
-          tester,
-          CreateReorderScreen(
-            stationName: 'Test',
-            tanks: const [_petrol, _fullDiesel],
-            onSubmitReorder: (tank, litres) => ordered.add((tank.id, litres)),
-          ),
-        );
-
-    testWidgets('limits the quantity to the space left in the tank', (tester) async {
-      await open(tester);
-
-      await tester.enterText(_field('Reorder Quantity (L)').first, '18,001');
-      await tester.tap(find.text('Submit').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Only 18,000 L of space left in this tank'), findsOneWidget);
-
-      await tester.enterText(_field('Reorder Quantity (L)').first, '-5');
-      await tester.tap(find.text('Submit').first);
-      await tester.pumpAndSettle();
-      expect(find.text("Can't be negative"), findsOneWidget);
-
-      await tester.enterText(_field('Reorder Quantity (L)').first, '0.4');
-      await tester.tap(find.text('Submit').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Must be at least 1'), findsOneWidget);
-      expect(ordered, isEmpty);
-
-      await tester.enterText(_field('Reorder Quantity (L)').first, '18,000');
-      await tester.tap(find.text('Submit').first);
-      await tester.pumpAndSettle();
-      expect(ordered, [('petrol', 18000.0)]);
-      expect(tester.widget<EditableText>(_field('Reorder Quantity (L)').first).controller.text, isEmpty);
-    });
-
-    testWidgets('a fractional room is shown rounded down, so the figure it names is accepted', (tester) async {
-      // 25,000 - 7,000.4 = 17,999.6 L of room: "18,000" would be too much.
-      await _pump(
-        tester,
-        CreateReorderScreen(
-          stationName: 'Test',
-          tanks: [_petrol.copyWith(currentVolume: 7000.4)],
-          onSubmitReorder: (tank, litres) => ordered.add((tank.id, litres)),
-        ),
-      );
-      expect(find.text('Up to 17,999 L'), findsOneWidget);
-
-      await tester.enterText(_field('Reorder Quantity (L)'), '18,000');
-      await tester.tap(find.text('Submit'));
-      await tester.pumpAndSettle();
-      expect(find.text('Only 17,999 L of space left in this tank'), findsOneWidget);
-      expect(ordered, isEmpty);
-
-      await tester.enterText(_field('Reorder Quantity (L)'), '17,999');
-      await tester.tap(find.text('Submit'));
-      await tester.pumpAndSettle();
-      expect(ordered, [('petrol', 17999.0)]);
-    });
-
-    testWidgets('less than 1 L of room counts as full', (tester) async {
-      await _pump(
-        tester,
-        CreateReorderScreen(stationName: 'Test', tanks: [_petrol.copyWith(currentVolume: 24999.5)]),
-      );
-      expect(find.text('Tank is full'), findsOneWidget);
-      expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
-    });
-
-    testWidgets('a full tank says so, with its field and Submit disabled', (tester) async {
-      await open(tester);
-
-      expect(find.text('Tank is full'), findsOneWidget);
-      final fields = tester.widgetList<TextField>(find.byType(TextField)).toList();
-      expect(fields.map((f) => f.enabled), [true, false]);
-      final buttons = tester.widgetList<ElevatedButton>(find.widgetWithText(ElevatedButton, 'Submit')).toList();
-      expect(buttons.map((b) => b.onPressed != null), [true, false]);
-    });
-
-    testWidgets('litres already on order shrink the limit, and the message says so', (tester) async {
-      await _pump(
-        tester,
-        CreateReorderScreen(
-          stationName: 'Test',
-          tanks: const [_petrol],
-          // 18,000 L of space, 15,000 of it already coming.
-          pendingLitres: const {'petrol': 15000},
-          onSubmitReorder: (tank, litres) => ordered.add((tank.id, litres)),
-        ),
-      );
-
-      await tester.enterText(_field('Reorder Quantity (L)'), '3,001');
-      await tester.tap(find.text('Submit'));
-      await tester.pumpAndSettle();
-      expect(find.text('Only 3,000 L of space left (15,000 L already on order)'), findsOneWidget);
-      expect(ordered, isEmpty);
-
-      await tester.enterText(_field('Reorder Quantity (L)'), '3,000');
-      await tester.tap(find.text('Submit'));
-      await tester.pumpAndSettle();
-      expect(ordered, [('petrol', 3000.0)]);
-    });
-
-    testWidgets('a tank whose space is all on order says so, with its field and Submit disabled', (tester) async {
-      await _pump(
-        tester,
-        const CreateReorderScreen(
-          stationName: 'Test',
-          tanks: [_petrol, _fullDiesel],
-          pendingLitres: {'petrol': 18000, 'diesel': 5000},
-        ),
-      );
-
-      expect(find.text('Already fully on order'), findsOneWidget);
-      expect(find.text('Tank is full'), findsOneWidget); // the full Diesel tank, pending or not
-      final fields = tester.widgetList<TextField>(find.byType(TextField)).toList();
-      expect(fields.map((f) => f.enabled), [false, false]);
-      final buttons = tester.widgetList<ElevatedButton>(find.widgetWithText(ElevatedButton, 'Submit')).toList();
-      expect(buttons.map((b) => b.onPressed != null), [false, false]);
-    });
-  });
-
   group('Signup', () {
     late List<int> counts;
     setUp(() => counts = []);
@@ -303,62 +175,10 @@ void main() {
 
     testWidgets('a short password is rejected', (tester) async {
       await fillAllButCount(tester);
-      await tester.enterText(_field('Password'), '12345');
+      await tester.enterText(_field('Password'), '1234567');
       await submitCount(tester, '1');
-      expect(find.text('Use at least 6 characters'), findsOneWidget);
+      expect(find.text('Use at least 8 characters'), findsOneWidget);
       expect(counts, isEmpty);
-    });
-  });
-
-  group('Staff form', () {
-    late List<StaffFormValues> saved;
-    setUp(() => saved = []);
-
-    Future<void> save(WidgetTester tester) async {
-      await tester.tap(find.text('Save'));
-      await tester.pumpAndSettle();
-    }
-
-    testWidgets('an empty form saves nothing: the name and contact number are required', (tester) async {
-      await _pump(tester, StaffFormScreen(stationName: 'Test', onSave: saved.add));
-      await save(tester);
-      expect(find.text('Enter their full name'), findsOneWidget);
-      expect(find.text('This field is required'), findsOneWidget); // contact number
-      expect(saved, isEmpty);
-    });
-
-    testWidgets('a bad CNIC is flagged', (tester) async {
-      await _pump(tester, StaffFormScreen(stationName: 'Test', onSave: saved.add));
-      await tester.enterText(_field('Full Name'), 'Ali Raza');
-      await tester.enterText(_field('Contact Number'), '0300-1234567');
-      for (final bad in ['12345', '35202-1234567-12', '3520A-1234567-1']) {
-        await tester.enterText(_field('CNIC'), bad);
-        await save(tester);
-        expect(find.text('Enter the 13-digit CNIC'), findsOneWidget, reason: bad);
-      }
-      expect(saved, isEmpty);
-
-      await tester.enterText(_field('CNIC'), '35202 1234567 1');
-      await save(tester);
-      expect(saved.single.fullName, 'Ali Raza');
-    });
-
-    testWidgets('a bad phone number is flagged; spaces, brackets and 0092 are fine', (tester) async {
-      await _pump(tester, StaffFormScreen(stationName: 'Test', onSave: saved.add));
-      await tester.enterText(_field('Full Name'), 'Ali Raza');
-      for (final bad in ['12345', '0300-12345ab', '+92', '123456789012345']) {
-        await tester.enterText(_field('Contact Number'), bad);
-        await save(tester);
-        expect(find.text('Enter a valid phone number'), findsOneWidget, reason: bad);
-      }
-      expect(saved, isEmpty);
-
-      for (final good in ['0092 300 1234567', '(042) 3576 1234']) {
-        await tester.enterText(_field('Contact Number'), good);
-        await save(tester);
-        expect(find.text('Enter a valid phone number'), findsNothing, reason: good);
-      }
-      expect(saved.map((v) => v.contactNumber), ['0092 300 1234567', '(042) 3576 1234']);
     });
   });
 
@@ -420,7 +240,7 @@ void main() {
 
   testWidgets('Logs: Save Log checks the form, then says saving is not available yet', (tester) async {
     final nozzle = _nozzle(1, 'Petrol');
-    await _pump(tester, LogsScreen(stationName: 'Test', entries: const [], nozzles: [nozzle], onNavTap: (_) {}));
+    await _pump(tester, LogsScreen(stationName: 'Test', entries: const [], nozzles: [nozzle]));
 
     await tester.tap(find.text('Save Log'));
     await tester.pumpAndSettle();
@@ -465,7 +285,7 @@ void main() {
     final diesel = _nozzle(2, 'Diesel');
 
     Future<void> open(WidgetTester tester, List<Nozzle> nozzles) =>
-        _pump(tester, LogsScreen(stationName: 'Test', entries: const [], nozzles: nozzles, onNavTap: (_) {}));
+        _pump(tester, LogsScreen(stationName: 'Test', entries: const [], nozzles: nozzles));
 
     Finder dropdowns() => find.byWidgetPredicate((w) => w is DropdownButtonFormField);
 

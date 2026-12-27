@@ -61,7 +61,8 @@ class _NozzlesScreenState extends State<NozzlesScreen> {
     ];
     // Every row of the period added up: today, the last 7 days, the last
     // 4 weeks or the last 12 months.
-    final litres = PeriodSales.sum(widget.salesFor(_period)).litresOf(fuelName);
+    final total = PeriodSales.sum(widget.salesFor(_period));
+    final litres = total.litresOf(fuelName);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -117,7 +118,7 @@ class _NozzlesScreenState extends State<NozzlesScreen> {
                       fuelName: fuelName,
                       period: _period,
                       litres: litres,
-                      revenue: litres * pricePerLitre(fuelName),
+                      revenue: total.revenueOf(fuelName),
                     ),
                     const SizedBox(height: 20),
                     const Row(

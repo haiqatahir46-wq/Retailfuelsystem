@@ -1,0 +1,18 @@
+# The API server
+fastapi==0.162.2
+uvicorn==0.54.0
+asyncpg==0.32.0
+redis==8.1.0
+
+# The AI sales agent (python -m agent)
+anthropic==2.12.0
+
+# Backup copies to Amazon S3 (app/backup.py)
+boto3==1.45.6
+
+# The sales forecast's neural network (app/neural_net.py, app/forecast.py)
+numpy==2.5.5
+
+# Tests and the audit
+pytest==9.2.0
+httpx==0.28.1

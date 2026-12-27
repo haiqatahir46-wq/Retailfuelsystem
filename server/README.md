@@ -26,7 +26,7 @@ Run these from this `server/` folder.
    - It works on the existing `fuelmanagementsystemdb` tables in `public`.
    - It adds the missing columns, plus the `purchase_orders` and `nozzle_readings` tables.
    - It drops the empty duplicates `profiles`, `staff` and `fuel_stock`; the API uses `users`, `employees` and `tanks`.
-   - `--seed` also fills every table with consistent demo data: two stations, a year of sales and payments, daily deliveries, the stock ledger, 30 days of shifts with meter readings, tank dips, orders, maintenance tickets and the audit log. Sign in as `owner@parco.example` / `demo1234`.
+   - `--seed` also fills every table with consistent demo data: two stations, a year of sales and payments, daily deliveries, the stock ledger, 30 days of shifts with meter readings, tank dips, orders, maintenance tickets and the audit log. Its login is at the top of `seed/demo.sql`, which is kept on the owner's PC only (not in the repository).
    - Running it again only applies new migration files.
 5. **Start the API:** `dart run bin/server.dart`. It listens on `http://localhost:8080`. Open `http://localhost:8080/health` in a browser; it shows `{"postgres":"ok","redis":"ok"}` when both are reachable.
 

@@ -7,8 +7,8 @@ import 'server_action.dart';
 /// Opens Add Station on top of [context]'s route. A submitted form becomes
 /// a new station through the session (AppSession.addStation; with the
 /// server, created in the database) and the form closes; a refusal shows
-/// the server's message and keeps the form open. Shared by Stations Added
-/// and Select Station, which both list session.stations, so the new
+/// the server's message and keeps the form open. Shared by the Add Station
+/// tab and Select Station, which both list session.stations, so the new
 /// station shows up in whichever opened it.
 void openAddStation(BuildContext context) {
   if (!isTopRoute(context)) return;

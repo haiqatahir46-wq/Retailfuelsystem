@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'navigation/splash_flow.dart';
 import 'services/api_client.dart';
@@ -26,6 +28,14 @@ class MyApp extends StatefulWidget {
 
 class _MyAppState extends State<MyApp> {
   late final AppSession _session = widget.session ?? AppSession(api: kUseDemoData ? null : ApiClient());
+
+  @override
+  void initState() {
+    super.initState();
+    // The server address typed on the login screen last time, then a
+    // sign-in kept with Remember me, if any (SplashFlow waits for it).
+    if (widget.session == null) unawaited(_session.startUp());
+  }
 
   @override
   void dispose() {

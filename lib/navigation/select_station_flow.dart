@@ -11,7 +11,8 @@ import 'server_action.dart';
 /// "edit" action that opens the Google Places location search. The
 /// stations and the current one live in the session, so picking a station
 /// here switches what every main tab shows, and a station added or edited
-/// here is still there the next time this opens.
+/// here is still there the next time this opens. A station sign-in sees
+/// just its station, without either action (they're the owner's).
 class SelectStationFlow extends StatelessWidget {
   /// The Places service the location search uses; null (the app) lets the
   /// search create its own. Tests pass a fake, so editing a location runs
@@ -21,8 +22,11 @@ class SelectStationFlow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = AppSessionScope.of(context);
+    final ownerTools = !session.isStationSignIn;
     return SelectStationScreen(
-      stations: session.stations,
+      // A suspended station (one the owner sold) can't be opened; it's
+      // listed, with Reactivate, on the Add Station tab instead.
+      stations: [for (final s in session.stations) if (!s.isSuspended) s],
       selectedStationId: session.currentStationId ?? '',
       onBack: () => Navigator.of(context).pop(),
       onStationSelected: (id) {
@@ -34,7 +38,7 @@ class SelectStationFlow extends StatelessWidget {
         session.selectStation(id);
         Navigator.of(context).pop();
       },
-      onEditStation: (station) {
+      onEditStation: !ownerTools ? null : (station) {
         if (!isTopRoute(context)) return;
         Navigator.of(context).push(
           MaterialPageRoute(
@@ -53,7 +57,7 @@ class SelectStationFlow extends StatelessWidget {
           ),
         );
       },
-      onAddStation: () => openAddStation(context),
+      onAddStation: !ownerTools ? null : () => openAddStation(context),
     );
   }
 

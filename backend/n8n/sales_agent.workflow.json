@@ -1,0 +1,157 @@
+{
+  "id": "parcoSalesAgent01",
+  "name": "PARCO AI sales agent",
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "pinData": {},
+  "tags": [],
+  "nodes": [
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e01",
+      "name": "Every 10 seconds",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0],
+      "parameters": { "rule": { "interval": [{ "field": "seconds", "secondsInterval": 10 }] } }
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e02",
+      "name": "Run once now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 200],
+      "parameters": {}
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e03",
+      "name": "Get next fill",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 100],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8080/agent/fills/claim",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "credentials": { "httpHeaderAuth": { "id": "parcoAgentKey001", "name": "PARCO backend agent key" } }
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e04",
+      "name": "A fill is waiting?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [480, 100],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose", "version": 2 },
+          "conditions": [
+            {
+              "id": "b7d1c0de-0000-4000-8000-00000000f111",
+              "leftValue": "={{ $json.fill?.fillId }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "exists", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e05",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [720, 0],
+      "parameters": {
+        "promptType": "define",
+        "text": "=A fill has just ended at {{ $json.nozzle.station }}: {{ $json.fill.litres }} L on pump {{ $json.nozzle.pump }}, nozzle {{ $json.nozzle.nozzle }}, at {{ $json.fill.endedAt }} station time.\n\nThe station's records for this nozzle:\n{{ JSON.stringify($json.nozzle) }}\n\nThis nozzle's latest sales:\n{{ JSON.stringify($json.recentSales) }}\n\nDecide whether it is a real sale.",
+        "options": {
+          "systemMessage": "You are the sales agent for PARCO fuel stations in Pakistan. Each request is one fill that a station's pump has just finished. It comes with the station's records for that nozzle (the product its tank holds, the price per litre, the tank's stock and the nozzle's status) and the nozzle's latest sales. Your job is to decide whether the fill is a real customer sale, then call exactly one tool:\n- save_sale, when it looks like an ordinary fill;\n- flag_fill, when something is off.\nGive the tool one plain sentence for the station owner that names the product and says why.\n\nAn ordinary fill: a motorbike takes about 1-10 L, a car 5-60 L, a van, bus or truck up to about 400 L. Some older sales are whole-day totals entered in bulk, so use the latest sales only as a rough guide.\n\nFlag the fill when, for example:\n- it is far more than one vehicle takes (over about 400 L), unless this nozzle's latest sales show such fills are normal here;\n- it is a tiny amount under 0.5 L, which is usually a pump test;\n- it has exactly the same litres as a sale on this nozzle in the same minute, which is likely one fill sent twice;\n- the nozzle's status is fault;\n- the tank holds less fuel than the fill.\n\nIf save_sale answers with an error, read it, then call flag_fill instead. When you are unsure, flag the fill: the owner reviews flagged fills, while a wrong sale changes the station's books.\n\nThe system works out the litres, the price and the amount; you only decide. The product comes from the station's records; never guess it. After saving or flagging, stop.",
+          "maxIterations": 6,
+          "enableStreaming": false
+        }
+      }
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e06",
+      "name": "Claude",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [600, 260],
+      "parameters": {
+        "model": { "__rl": true, "mode": "id", "value": "claude-opus-5-5" },
+        "options": { "maxTokensToSample": 8000, "thinkingMode": "adaptive", "effort": "low" }
+      },
+      "credentials": { "anthropicApi": { "id": "parcoAnthropic01", "name": "Anthropic (PARCO)" } }
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e07",
+      "name": "save_sale",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [780, 260],
+      "parameters": {
+        "toolDescription": "Save this fill as a sale. The station's system records it at the fill's own litres and the product's price, takes the litres out of the tank's stock, and answers with an error if the tank doesn't hold that much.",
+        "method": "POST",
+        "url": "=http://127.0.0.1:8080/agent/fills/{{ $('Get next fill').first().json.fill.fillId }}/save",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reason: $fromAI('reason', 'One plain sentence for the station owner: the product, and why this is a real sale', 'string'), model: 'n8n claude-opus-5-5' }) }}",
+        "options": { "response": { "response": { "neverError": true } } }
+      },
+      "credentials": { "httpHeaderAuth": { "id": "parcoAgentKey001", "name": "PARCO backend agent key" } }
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e08",
+      "name": "flag_fill",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.2,
+      "position": [940, 260],
+      "parameters": {
+        "toolDescription": "Don't save this fill as a sale; flag it for the station owner to look at.",
+        "method": "POST",
+        "url": "=http://127.0.0.1:8080/agent/fills/{{ $('Get next fill').first().json.fill.fillId }}/flag",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ reason: $fromAI('reason', 'One plain sentence for the station owner: the product, and what looks wrong', 'string'), model: 'n8n claude-opus-5-5' }) }}",
+        "options": { "response": { "response": { "neverError": true } } }
+      },
+      "credentials": { "httpHeaderAuth": { "id": "parcoAgentKey001", "name": "PARCO backend agent key" } }
+    },
+    {
+      "id": "6f0c2a1e-1b8e-4a51-9b0e-0a1f3c5d7e09",
+      "name": "Finish fill",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 0],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://127.0.0.1:8080/agent/fills/{{ $('Get next fill').first().json.fill.fillId }}/finish",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"model\": \"n8n claude-opus-5-5\"}",
+        "options": {}
+      },
+      "credentials": { "httpHeaderAuth": { "id": "parcoAgentKey001", "name": "PARCO backend agent key" } }
+    }
+  ],
+  "connections": {
+    "Every 10 seconds": { "main": [[{ "node": "Get next fill", "type": "main", "index": 0 }]] },
+    "Run once now": { "main": [[{ "node": "Get next fill", "type": "main", "index": 0 }]] },
+    "Get next fill": { "main": [[{ "node": "A fill is waiting?", "type": "main", "index": 0 }]] },
+    "A fill is waiting?": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }], []] },
+    "AI Agent": { "main": [[{ "node": "Finish fill", "type": "main", "index": 0 }]] },
+    "Claude": { "ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]] },
+    "save_sale": { "ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]] },
+    "flag_fill": { "ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]] }
+  }
+}

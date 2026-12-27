@@ -2,7 +2,7 @@ import 'nozzle.dart';
 import 'sales.dart';
 import 'tank_stock.dart';
 
-enum StationStatus { active, pending }
+enum StationStatus { active, pending, suspended }
 
 /// One of the owner's stations: what it is called, where it is and how it
 /// is set up (its tanks and nozzles). The one station model behind Stations
@@ -20,8 +20,13 @@ class Station {
   final String location;
 
   /// Pending = implied by the signup form's "No. of Stations" but not set
-  /// up yet, so it has no tanks or nozzles.
+  /// up yet, so it has no tanks or nozzles. Suspended = its owner sold it
+  /// (or stopped running it): it stays in their list with its history, but
+  /// it can't be opened and nothing new is recorded for it until they make
+  /// it active again (AppSession.setStationSuspended).
   final StationStatus status;
+
+  bool get isSuspended => status == StationStatus.suspended;
 
   /// Each tank's fixed setup. Current volumes are derived from sales by
   /// buildTanks (lib/data/demo_tanks.dart), never stored here.

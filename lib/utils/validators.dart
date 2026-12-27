@@ -84,6 +84,40 @@ final _phone = RegExp(r'^(\+\d{10,13}|00\d{10,12}|\d{10,13})$');
 final _cnicSeparators = RegExp(r'[\s-]');
 final _cnic = RegExp(r'^\d{13}$');
 
+/// A station ID: digits only, up to the largest id the server accepts.
+final _stationId = RegExp(r'^\d{1,18}$');
+
+/// A two-step login code: the 6 digits an authenticator app shows.
+final _twoStepCode = RegExp(r'^\d{6}$');
+
+/// The 6-digit code typed in [text], with spaces dropped and Arabic-Indic /
+/// Urdu digits made ASCII, as the server expects it.
+String cleanTwoStepCode(String text) => normaliseDigits(text.replaceAll(RegExp(r'\s'), ''));
+
+/// [text] as a server address the app can use: "https://host" or
+/// "http://host:port", without a trailing slash; or null when it isn't one
+/// (no http(s)://, no host, or a path, query or user name added).
+String? normaliseServerAddress(String text) {
+  final uri = Uri.tryParse(text.trim());
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http') || uri.host.isEmpty) return null;
+  if (uri.hasQuery || uri.hasFragment || uri.userInfo.isNotEmpty || (uri.path.isNotEmpty && uri.path != '/')) {
+    return null;
+  }
+  // An IPv6 host keeps its brackets ([::1]), or the port would merge into it.
+  final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  return '${uri.scheme}://$host${uri.hasPort ? ':${uri.port}' : ''}';
+}
+
+/// [text] as the 13-digit CNIC in its usual form, 35202-1234567-1 (dashes
+/// or spaces dropped, Arabic-Indic / Urdu digits made ASCII), or '' when
+/// blank. Anything else comes back trimmed, for the server to refuse.
+String cleanCnic(String text) {
+  final digits = normaliseDigits(text.trim()).replaceAll(_cnicSeparators, '');
+  if (digits.isEmpty) return '';
+  if (!_cnic.hasMatch(digits)) return text.trim();
+  return '${digits.substring(0, 5)}-${digits.substring(5, 12)}-${digits.substring(12)}';
+}
+
 /// Form validators. Each returns a [FormFieldValidator]: null when the value
 /// is fine, otherwise the message shown under the field.
 ///
@@ -196,6 +230,37 @@ abstract final class Validators {
       if (text.isEmpty) return message;
       if (text.contains('@') && !isValidEmail(text)) return 'Enter a valid email address';
       return null;
+    };
+  }
+
+  /// A station's ID, as its owner was given it: a whole number such as 34
+  /// (Arabic-Indic / Urdu digits count). Required.
+  static FormFieldValidator<String> stationId() {
+    return (value) {
+      final text = normaliseDigits((value ?? '').trim());
+      if (text.isEmpty) return 'Enter your station ID';
+      return _stationId.hasMatch(text) ? null : 'A station ID is a number, e.g. 34';
+    };
+  }
+
+  /// The 6-digit code from an authenticator app, for two-step login. Spaces
+  /// are ignored ("123 456"), and Arabic-Indic / Urdu digits count.
+  static FormFieldValidator<String> twoStepCode() {
+    return (value) {
+      final code = cleanTwoStepCode(value ?? '');
+      if (code.isEmpty) return 'Enter the 6-digit code';
+      return _twoStepCode.hasMatch(code) ? null : 'The code is 6 digits, e.g. 123456';
+    };
+  }
+
+  /// The address of the PARCO server: https://… (or http://… on the
+  /// station's own Wi-Fi), with nothing after the host and port.
+  static FormFieldValidator<String> serverAddress() {
+    return (value) {
+      final text = (value ?? '').trim();
+      if (text.isEmpty) return 'Enter the server address';
+      if (!text.contains('://')) return 'Start the address with https://';
+      return normaliseServerAddress(text) == null ? 'Enter just the address, e.g. https://name.trycloudflare.com' : null;
     };
   }
 
